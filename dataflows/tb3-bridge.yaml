@@ -1,0 +1,57 @@
+# TurtleBot3 CONTROL bridge. HTTP_PORT 8771 (a2/x2 8765, g1 8766, navi 8767,
+# d1 8770, tb3-nav 8772).
+#
+# Do NOT run concurrently with dataflows/tb3-nav-bridge.yaml: both command the
+# same robot. They deliberately share dora ports so a double launch fails fast.
+#
+# Requires Python 3.10 with rclpy on PYTHONPATH (source
+# /opt/ros/humble/setup.bash) and a dora built with abi3-py310 -- the stock
+# abi3-py311 wheel will not install on 3.10.
+#
+#   pip install -e bridge[robots.ros2-tb3]
+#   dora up && dora start dataflows/tb3-bridge.yaml --attach
+nodes:
+  - id: tb3
+    path: ./venv-python
+    args: -m ros2_tb3_node
+    env:
+      ROBOT_ID: tb3-001
+      ROS_DOMAIN_ID: "30"
+      HEARTBEAT_TIMEOUT_MS: "0"     # deadman off in sim
+      # Waffle limits (nav2_bringup's default model). Burger is 0.22 / 2.84.
+      # These bound both commanded velocity and the stall-timeout budget.
+      MAX_LINEAR_MPS: "0.26"
+      MAX_ANGULAR_RPS: "1.82"
+      POSITION_TOL_M: "0.03"
+      YAW_TOL_RAD: "0.05"
+      TASK_TIMEOUT_FACTOR: "6.0"
+      DISCOVERY_TIMEOUT_S: "10.0"
+      LOG_LEVEL: INFO
+    inputs:
+      cmd_request: bridge/cmd_request
+    outputs:
+      - cmd_response
+      - capabilities
+      - state
+      - safety_event
+
+  - id: bridge
+    path: ./venv-python
+    args: -m octos_spec_bridge
+    env:
+      ROBOT_ID: tb3-001
+      HTTP_HOST: "127.0.0.1"
+      HTTP_PORT: "8771"
+      CMD_TIMEOUT_S: "30"
+      LOG_LEVEL: INFO
+      # MCP facade — operator overrides OCTOS_SKILL_DIR via shell env before `dora start`.
+      OCTOS_SKILL_DIR: "/opt/octos-robot-skills/skills/ros2-tb3"
+      MAX_ALLOWED_TIER: safe_motion
+      OCTOS_MCP_ENABLED: "1"
+    inputs:
+      cmd_response: tb3/cmd_response
+      capabilities: tb3/capabilities
+      state: tb3/state
+      safety_event: tb3/safety_event
+    outputs:
+      - cmd_request

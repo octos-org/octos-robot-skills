@@ -1,0 +1,9 @@
+{
+  "_comment": "OpenCV HSV ranges (H 0-179, S and V 0-255) per colour; a colour may use several ranges (red wraps around H = 0). black is any hue with V <= 70: on a white table shadows stay above that, but monitors and cables do not, so use --include for the table.",
+  "red": [[[0, 100, 70], [8, 255, 255]], [[170, 100, 70], [179, 255, 255]]],
+  "orange": [[[9, 120, 100], [22, 255, 255]]],
+  "yellow": [[[23, 100, 100], [35, 255, 255]]],
+  "green": [[[40, 70, 50], [85, 255, 255]]],
+  "blue": [[[95, 120, 50], [130, 255, 255]]],
+  "black": [[[0, 0, 0], [179, 255, 70]]]
+}

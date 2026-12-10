@@ -1,0 +1,19 @@
+{
+  "marker_detect": {
+    "cue1_blue_triangle": {
+      "min_b_minus_g": 42,
+      "min_g_minus_r": 10,
+      "min_b": 70,
+      "min_area_px": 14.0,
+      "max_area_px": 900.0,
+      "min_solidity": 0.45
+    },
+    "cue2_white_mount_surround": {
+      "inner_radius_px": 10,
+      "outer_radius_px": 32,
+      "white_v_min": 130,
+      "white_s_max": 75,
+      "min_white_fraction": 0.35
+    }
+  }
+}

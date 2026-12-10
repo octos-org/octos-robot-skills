@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "octos-spec-bridge"
+version = "1.0.0"
+description = "SPEC-VENDOR-NODE-V1 ↔ octos HTTP bridge (dora node + FastAPI)"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+dependencies = [
+  # NOTE: dora-rs is deliberately NOT here — see the `runtime` extra below.
+  "pyarrow>=14",
+  "fastapi>=0.110",
+  # FastAPI pulls in opentelemetry-api for its built-in telemetry, which the bridge does
+  # not use. opentelemetry-api 1.46.0 changed get_logger(), and FastAPI's ASGI telemetry
+  # then raises TypeError on every request (26 bridge tests fail on a fresh install).
+  # Stay below it until a FastAPI release supports the new signature.
+  "opentelemetry-api<1.46",
+  "uvicorn[standard]>=0.27",
+  "httpx>=0.25",
+  "mcp>=1.2,<2.0",
+]
+
+[project.optional-dependencies]
+# The dora node runtime, pinned to the formal 1.0.1 release (was unpinned, which
+# floated onto 1.0.0-rc.4). Deliberately NOT a hard dependency: `dora` is imported
+# lazily (octos_spec_bridge/__main__.py) and the tests substitute a fake node, so
+# unit tests, ruff and mypy all run without it — which is what keeps CI green on
+# x86_64 and on Python 3.10.
+#
+# On aarch64 / CPython 3.10 this extra is NOT satisfiable from PyPI: upstream
+# publishes only cp311-abi3 wheels for 1.0.x. Install a locally built cp310 wheel
+# first (see arp-sdk tools/install-dora.sh) and the extra is then already satisfied.
+runtime = ["dora-rs==1.0.1"]
+dev = ["pytest>=8", "ruff>=0.15,<0.16", "mypy>=1.10", "types-PyYAML"]
+"robots.so-arm101" = ["so-arm101-dora-node @ git+https://github.com/dorobot-org/so-arm101-dora-node@main"]
+
+[project.scripts]
+octos-spec-bridge = "octos_spec_bridge.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["octos_spec_bridge*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+# Explicit so CI and local can't drift on ruff-version defaults.
+select = ["E", "F", "W", "I", "RUF", "BLE"]
+
+[tool.mypy]
+strict = true
+python_version = "3.10"
+files = ["octos_spec_bridge"]
+
+[[tool.mypy.overrides]]
+module = "dora"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "pyarrow"
+ignore_missing_imports = true

@@ -1,0 +1,45 @@
+so101-calibration (octos-robot-skills)
+
+This skill is a port of the "so101-calibration" skill from Google DeepMind's
+robotics Antigravity plugin:
+
+  https://github.com/google-deepmind/robotics-antigravity-plugin
+  path:   plugins/robotics/skills/so101-calibration
+  commit: 3dde338 (plugin version 0.1.12)
+  Copyright 2026 DeepMind Technologies Limited
+  Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE-2.0 in this
+  directory).
+
+Files derived from that source, and what was changed:
+
+- SKILL.md: the procedure (Step 0, Parts A-C, verification) and its acceptance
+  criteria are kept. Hardware access goes through the octos bridge's actions
+  (HTTP /tools/<verb>) instead of opening the serial port, and dry runs use the
+  node's plan_joint_state / plan_named commands.
+- scripts/detect_marker.py: detect_gripper_marker and annotate_marker_result
+  keep Google's two-cue algorithm and configuration keys. Reformatted to this
+  repository's style; live capture opens a V4L2 device path instead of a
+  numeric OpenCV index; image and JSON writes are checked; the exit status
+  reports whether exactly one marker was found.
+- scripts/handeye_fit.py: fit_projective_handeye and pixel_to_world_at_z keep
+  Google's regularised 3x4 projective model (reg_lambda = 500, M[2,3] = 1).
+  Added: a leave-one-out hold-out error, the acceptance check against the
+  skill's thresholds, optional undistortion of marker pixels with this
+  directory's camera intrinsics (camera_<name>.json from scripts/intrinsics.py),
+  and an unproject command.
+- scripts/verify_table.py: from measure_table.py, keeping the descent plan (3 mm
+  steps, <= 12 deg/s, gripper pointing down over the patch), the 4-probe baseline
+  and the sag / load / stall contact rules. Changed: motion only through the
+  so-arm101 bridge, and no touch-down (the descent stops above the node's TCP
+  floor, verifying that the table is the mounting surface).
+- scripts/handeye_sweep.py: from calibrate_handeye.py, keeping the grid of
+  vertical poses at 0.035 / 0.065 m clearances (serpentine order), the measured-FK
+  tip with the detected marker pixel per pose, and the stop after 3 detector
+  misses. Changed: motion only through the so-arm101 bridge; samples carry their
+  image size; the fit is handeye_fit.py.
+- config/marker_detect.json: the marker_detect defaults from Google's
+  so101-bringup references/tasks/tabletop_pick_place.json at the same commit.
+
+scripts/intrinsics.py, scripts/so101_route.py, scripts/so101_kinematics.py and
+README.md are original to this repository (so101_kinematics.py copies the joint
+chain of so-arm101-dora-node, itself from the official SO101 URDF, Apache-2.0).

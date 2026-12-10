@@ -1,0 +1,6 @@
+# Named poses in the `map` frame of turtlebot3_world.
+waypoints:
+  origin:     {x:  0.0, y:  0.0, yaw: 0.0}
+  north:      {x:  1.5, y:  0.0, yaw: 0.0}
+  east:       {x:  0.0, y: -1.5, yaw: -1.5708}
+  far_corner: {x:  1.8, y:  1.8, yaw: 0.7854}

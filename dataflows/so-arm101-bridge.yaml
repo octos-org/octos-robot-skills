@@ -1,0 +1,60 @@
+# SO-ARM101 dora dataflow: bridges octos (HTTP + MCP, port 8773) to so-arm101-dora-node.
+#
+# Hardware settings come from the environment `dora up` / `dora run` starts with, so
+# one dataflow serves a single bench arm, a Nano and a no-hardware sim:
+#   SO101_BACKEND      serial (default) | sim
+#   SO101_PORT         /dev/ttyACM0 (default)
+#   SO101_ARMS         arm:1 (default) | Nano: left:1,right:7 (wheels 13-15 share the bus)
+#   SO101_CALIBRATION  left=/path/left.json,right=/path/right.json (default: LeRobot cache,
+#                      robots/so101_follower/so101-001[_<arm>].json)
+#   SO101_REST_POSE    JSON of the six joints measured at rest (optional)
+#
+# Usage:
+#   pip install -e "bridge[robots.so-arm101]"
+#   export SO101_ARMS=left:1,right:7        # Nano
+#   dora up
+#   dora start dataflows/so-arm101-bridge.yaml --attach
+#
+# Only one process may own the serial bus: stop feetech-omni-car, dorobot2 teleop
+# and LeRobot scripts first.
+
+nodes:
+  - id: so101
+    path: ./venv-python
+    args: -m so_arm101_node
+    env:
+      ROBOT_ID: so101-001
+      HEARTBEAT_TIMEOUT_MS: "1000"
+      ESTOP_ACTION: hold
+      MAX_SPEED_DEG_S: "30"
+      STATE_HZ: "10"
+      LOG_LEVEL: INFO
+    inputs:
+      cmd_request: bridge/cmd_request
+      tick: dora/timer/millis/20
+    outputs:
+      - cmd_response
+      - capabilities
+      - state
+      - safety_event
+
+  - id: bridge
+    path: ./venv-python
+    args: -m octos_spec_bridge
+    env:
+      ROBOT_ID: so101-001
+      HTTP_HOST: "127.0.0.1"
+      HTTP_PORT: "8773"
+      CMD_TIMEOUT_S: "30"
+      LOG_LEVEL: INFO
+      # MCP facade — operator overrides OCTOS_SKILL_DIR via shell env before `dora start`.
+      OCTOS_SKILL_DIR: "/opt/octos-robot-skills/skills/so-arm101"
+      MAX_ALLOWED_TIER: safe_motion
+      OCTOS_MCP_ENABLED: "1"
+    inputs:
+      cmd_response: so101/cmd_response
+      capabilities: so101/capabilities
+      state: so101/state
+      safety_event: so101/safety_event
+    outputs:
+      - cmd_request

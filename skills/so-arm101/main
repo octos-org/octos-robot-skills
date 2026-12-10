@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""octos app-skill `main` for the real SO-101 (so_arm101_node over its SPEC bridge).
+
+octos, and the bridge's MCP facade, run this per tool call as `main <tool_name>` with the
+tool's arguments as JSON on stdin; it prints one JSON object {"output": str, "success":
+bool}. Tools (see manifest.json):
+
+  get_object_position  the object's (x, y) from the calibrated overhead camera
+                       (so101-localization's object_position, config SO101_OBJECT_CAMERA)
+  point_at             hover the gripper tip above (x, y) briefly, then rest
+                       (so101-calibration's point_at.py; a dry run unless go is true)
+
+Environment:
+
+  SO101_SKILL_PYTHON   interpreter with numpy and OpenCV to run under (the bridge's own
+                       venv may have neither); this main re-executes itself with it
+  SO101_LOCALIZATION_DIR  so101-localization's scripts (default: the sibling skill's)
+  SO101_CALIBRATION_DIR   so101-calibration's scripts (default: the sibling skill's)
+  ARM_BRIDGE_URL       the arm's bridge (default http://127.0.0.1:8773)
+  SO101_OBJECT_CAMERA  camera config for get_object_position (see so101's SKILL.md)
+  SO101_Z_TABLE        the table's height in the base frame (m), required by point_at
+  SO101_TABLE          the Part B result (table_height.json) point_at checks against
+"""
+
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+SKILLS = Path(__file__).resolve().parents[1]
+REEXEC_ENV = "SO101_SKILL_PYTHON_ACTIVE"  # set once this main runs under SO101_SKILL_PYTHON
+
+
+def _emit(output, success):
+    print(json.dumps({"output": str(output), "success": bool(success)}))
+    sys.exit(0)
+
+
+class MissingScripts(RuntimeError):
+    """A skill this one uses is not where SO101_*_DIR (or the sibling default) says."""
+
+
+def _scripts(env, skill, needed):
+    """The scripts directory of a sibling skill this one uses: ``env`` names it, else the
+    skill beside this one. Copying this skill on its own needs ``env`` set."""
+    d = Path(os.environ.get(env) or SKILLS / skill / "scripts")
+    missing = [f for f in needed if not (d / f).is_file()]
+    if missing:
+        raise MissingScripts(
+            f"the {skill} scripts are not at {d} (no {', '.join(missing)}); set {env} to "
+            f"that skill's scripts directory"
+        )
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+    return d
+
+
+def _point_at_module():
+    _scripts("SO101_CALIBRATION_DIR", "so101-calibration", ["point_at.py", "so101_route.py"])
+    import point_at
+
+    return point_at
+
+
+def get_object_position():
+    _scripts("SO101_LOCALIZATION_DIR", "so101-localization",
+             ["object_position.py", "locate_object.py"])  # fmt: skip
+    from object_position import camera_object_position
+
+    return camera_object_position()
+
+
+def point_at(args, bridge=None):
+    """so101-calibration's point_at.run_tool: the dry run, or a go bound to one and holding
+    the node's motion lease (the same checks as that script's command line)."""
+    pa = _point_at_module()
+    from so101_route import Bridge
+
+    try:
+        z_table = float(os.environ["SO101_Z_TABLE"])
+    except (KeyError, ValueError):
+        z_table = float("nan")
+    if not math.isfinite(z_table):
+        return (
+            "ERROR: point_at needs SO101_Z_TABLE, the table's height in the base frame (m)",
+            False,
+        )
+    table_path = Path(os.environ.get("SO101_TABLE", "data/stage5/table_height.json"))
+    url = os.environ.get("ARM_BRIDGE_URL", "http://127.0.0.1:8773")
+    bridge = bridge or Bridge(url)
+    return pa.run_tool(args, bridge, getattr(bridge, "base_url", url), z_table=z_table,
+                       table_path=table_path, table_label="SO101_TABLE")  # fmt: skip
+
+
+def run(tool, args, bridge=None):
+    try:
+        if tool == "get_object_position":
+            return get_object_position()
+        if tool == "point_at":
+            return point_at(args, bridge)
+    except MissingScripts as exc:
+        return f"ERROR: {exc}", False
+    return f"ERROR: unknown tool '{tool}' (get_object_position, point_at)", False
+
+
+def needs_reexec(python, executable, active):
+    """Whether to re-execute under SO101_SKILL_PYTHON. Paths are compared as given, not
+    resolved: two virtual environments built on one base Python resolve to the same
+    file but have different packages. ``active`` marks a re-executed run (no loop)."""
+    if not python or active == python:
+        return False
+    return os.path.abspath(executable) != os.path.abspath(python)
+
+
+def main():
+    python = os.environ.get("SO101_SKILL_PYTHON")
+    if needs_reexec(python, sys.executable, os.environ.get(REEXEC_ENV)):
+        if not (os.path.isfile(python) and os.access(python, os.X_OK)):
+            _emit(f"ERROR: SO101_SKILL_PYTHON {python} is not an executable interpreter", False)
+        os.environ[REEXEC_ENV] = python
+        os.execv(python, [python, __file__, *sys.argv[1:]])
+    tool = sys.argv[1] if len(sys.argv) > 1 else ""
+    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    try:
+        args = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        _emit(f"ERROR: invalid JSON args on stdin for '{tool}'", False)
+    try:
+        _emit(*run(tool, args))
+    except Exception as exc:  # noqa: BLE001 - report, never crash the contract
+        _emit(f"ERROR: {tool} failed: {exc}", False)
+
+
+if __name__ == "__main__":
+    main()

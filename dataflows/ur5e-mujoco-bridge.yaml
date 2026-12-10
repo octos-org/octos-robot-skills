@@ -1,0 +1,158 @@
+# octos -> UR5e + gripper in MuJoCo via dora-moveit2. Adapted from dora-moveit2's
+# examples/move_group_demo/dataflows/ur5e_example_mujoco.yml: the `user_node` is
+# replaced by `moveit_arm_node` (the SPEC orchestrator, sharing MoveGroup's dora
+# Node) plus a `bridge`, and `gripper_merge` folds the gripper into mujoco's
+# control_input. Wiring mirrors the real user_node interface
+# (plan_request / ik_request / scene_command / cartesian_trajectory out;
+# joint_positions / plan_status / trajectory / execution_status / ik_solution /
+# ik_status / command_result in).
+#
+# ${DORA_MOVEIT2} is the dora-moveit2 checkout. dora can't interpolate env in
+# `path:`/`args:`, so a live run uses a copy of this file with concrete paths
+# placed inside the dora-moveit2 example dir (where the node scripts' relative
+# paths resolve) — see the bring-up runbook. This committed copy is the canonical
+# wiring reference.
+#
+# Headless: MuJoCo runs main.py with MUJOCO_HEADLESS=1 (no viewer/display needed).
+# IK uses the pure-numpy solver (IK_SOLVER_TYPE=de) so no tracikpy is required.
+# dora CLI + python dora-rs must both be 1.0.1 (PyPI on Python 3.11+, or locally
+# built cp310 wheels on Python 3.10). See docs/DORA_1.0.md.
+
+nodes:
+  - id: mujoco_sim
+    path: ./venv-python
+    args: ${DORA_MOVEIT2}/dora-mujoco/dora_mujoco/main.py
+    env:
+      MUJOCO_HEADLESS: "1"
+      MODEL_NAME: ${DORA_MOVEIT2}/examples/move_group_demo/models/ur5e.xml
+      # Manipulation scene: the first freejoint is the ball (the object), so the nav
+      # car-base yaw spring must be off or it destabilizes the ball -> sim auto-resets
+      # -> arm pinned at zero and never reaches the ball.
+      DISABLE_BASE_SPRING: "1"
+      # Sim grasp: the Robotiq 2F-85 can't hold a free sphere through a carry in MuJoCo,
+      # so the sim kinematically attaches the ball to the palm on gripper close (released
+      # on open). close/open ctrl are the Robotiq tendon extremes (0 open, 255 closed).
+      GRASP_WELD: "1"
+      GRASP_WELD_EQ: "grasp_weld"
+      GRASP_CTRL_INDEX: "6"
+      GRASP_CLOSE_CTRL: "255"
+      GRASP_OPEN_CTRL: "0"
+      GRASP_PROXIMITY: "0.20"
+      # The UR5e grasps ~8 cm off the gripper axis; snap the ball onto the approach axis
+      # at latch so it's carried at the TCP and placed accurately (else ~8 cm place error).
+      GRASP_SNAP_AXIAL: "1"
+    inputs:
+      tick: dora/timer/millis/10
+      control_input: gripper_merge/control_input
+    outputs:
+      - joint_positions
+      - joint_velocities
+      - sensor_data
+
+  - id: planning_scene
+    path: ./venv-python
+    args: ${DORA_MOVEIT2}/examples/move_group_demo/move_group_demo/nodes/planning_scene.py
+    env:
+      ROBOT_CONFIG_MODULE: "move_group_demo.config.ur5e"
+    inputs:
+      robot_state: mujoco_sim/joint_positions
+      scene_command: moveit_arm/scene_command
+      tick: dora/timer/millis/5000
+    outputs:
+      - scene_update
+      - command_result
+
+  - id: planner
+    path: ./venv-python
+    args: ${DORA_MOVEIT2}/examples/move_group_demo/move_group_demo/nodes/planner.py
+    env:
+      ROBOT_CONFIG_MODULE: "move_group_demo.config.ur5e"
+    inputs:
+      plan_request: moveit_arm/plan_request
+      scene_update: planning_scene/scene_update
+    outputs:
+      - trajectory
+      - plan_status
+
+  - id: ik_solver
+    path: ./venv-python
+    args: ${DORA_MOVEIT2}/examples/move_group_demo/move_group_demo/nodes/ik_solver.py
+    env:
+      ROBOT_CONFIG_MODULE: "move_group_demo.config.ur5e"
+      IK_SOLVER_TYPE: "de"   # pure-numpy NumericalIKSolver; no tracikpy needed
+    inputs:
+      ik_request: moveit_arm/ik_request
+    outputs:
+      - ik_solution
+      - ik_status
+
+  - id: trajectory_executor
+    path: ./venv-python
+    args: ${DORA_MOVEIT2}/examples/move_group_demo/move_group_demo/nodes/trajectory_executor.py
+    env:
+      ROBOT_CONFIG_MODULE: "move_group_demo.config.ur5e"
+    inputs:
+      trajectory: planner/trajectory
+      cartesian_trajectory: moveit_arm/cartesian_trajectory
+      joint_positions: mujoco_sim/joint_positions
+      tick: dora/timer/millis/50
+    outputs:
+      - joint_commands
+      - execution_status
+
+  - id: gripper_merge
+    path: ./venv-python
+    args: ${SKILL_PACK}/sim/gripper_merge.py
+    inputs:
+      joint_commands: trajectory_executor/joint_commands
+      gripper_command: moveit_arm/gripper_command
+    outputs:
+      - control_input
+
+  - id: moveit_arm
+    path: ./venv-python
+    args: -m moveit_arm_node
+    env:
+      ROBOT_ID: ur5e-001
+      ROBOT_CONFIG_MODULE: "move_group_demo.config.ur5e"
+      GRIPPER_DRIVER: mujoco
+      HEARTBEAT_TIMEOUT_MS: "0"     # disabled for sim (no heartbeat client)
+    inputs:
+      cmd_request: bridge/cmd_request
+      joint_positions: mujoco_sim/joint_positions
+      plan_status: planner/plan_status
+      trajectory: planner/trajectory
+      execution_status: trajectory_executor/execution_status
+      ik_solution: ik_solver/ik_solution
+      ik_status: ik_solver/ik_status
+      command_result: planning_scene/command_result
+    outputs:
+      - cmd_response
+      - capabilities
+      - state
+      - safety_event
+      - plan_request
+      - ik_request
+      - scene_command
+      - cartesian_trajectory
+      - gripper_command
+
+  - id: bridge
+    path: ./venv-python
+    args: -m octos_spec_bridge
+    env:
+      ROBOT_ID: ur5e-001
+      HTTP_HOST: "127.0.0.1"
+      HTTP_PORT: "8768"
+      CMD_TIMEOUT_S: "60"
+      # MCP facade — operator overrides OCTOS_SKILL_DIR via shell env before `dora start`.
+      OCTOS_SKILL_DIR: "/opt/octos-robot-skills/skills/ur5e"
+      MAX_ALLOWED_TIER: safe_motion
+      OCTOS_MCP_ENABLED: "1"
+    inputs:
+      cmd_response: moveit_arm/cmd_response
+      capabilities: moveit_arm/capabilities
+      state: moveit_arm/state
+      safety_event: moveit_arm/safety_event
+    outputs:
+      - cmd_request

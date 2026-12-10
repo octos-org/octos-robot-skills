@@ -1,0 +1,32 @@
+{
+  "name": "so-arm101",
+  "version": "0.1.0",
+  "author": "dorarobotics",
+  "description": "High-level tools for the real SO-101 arm (so_arm101_node over its SPEC bridge): find the object with the calibrated overhead camera and point at it.",
+  "timeout_secs": 120,
+  "requires_network": true,
+  "tools": [
+    {
+      "name": "get_object_position",
+      "safety_tier": "observe",
+      "description": "Return the (x, y) position in meters (robot base frame) of the object on the table, from the calibrated overhead camera, e.g. 'x=0.185, y=-0.025'. An ERROR answer means no single object was found. Call this before point_at.",
+      "input_schema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "point_at",
+      "safety_tier": "safe_motion",
+      "description": "Point the gripper at an object on the table: from rest, move above (x, y), lower until the tip is 2 cm above the object's top, hold for dwell_s seconds, then return to rest with torque off. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same motion (same robot, target, object_height, dwell_s and table) passed in the last 10 minutes (one dry run allows one go). Refuses targets too far from the arm, a table not verified clear, and objects taller than 3 cm.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number", "description": "object x in meters (robot base frame), from get_object_position" },
+          "y": { "type": "number", "description": "object y in meters" },
+          "object_height": { "type": "number", "description": "object height in meters (default 0.03)" },
+          "dwell_s": { "type": "number", "description": "seconds to hold above the object (default 2, at most 10)" },
+          "go": { "type": "boolean", "description": "true to move the arm; false (default) for a dry run" }
+        },
+        "required": ["x", "y"]
+      }
+    }
+  ]
+}
