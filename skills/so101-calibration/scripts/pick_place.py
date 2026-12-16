@@ -84,7 +84,14 @@ HOLDING_VALID_S = 600.0  # place_at must follow its pick_at this soon
 # across the approach (across the jaws) and GRASP_ALONG_TOL_M along it (deeper or shallower
 # between the fingers; the sag moves the tip mostly that way).
 GRASP_LOW_M = 0.008  # the grasp, above the table (never above the object's mid-height)
-FLOOR_MARGIN_M = 0.003  # and at least this above the node's TCP floor
+FLOOR_MARGIN_M = 0.003  # and at least this above the node's TCP floor, while that fits
+# A short object (half its height under the two above) is gripped at half its height, but
+# never below the node's TCP floor: on the floor itself if need be (chosen 2026-12-16 over
+# refusing short objects). There the arm can settle a few mm lower; on the real arm a 10 mm
+# box gripped at the 5 mm floor went to 2.5 mm, which the node's floor watch reports as
+# below_floor (it does not stop the move). An object whose top is less than
+# MIN_JAW_OVERLAP_M above that grip is refused: the jaws would close over it.
+MIN_JAW_OVERLAP_M = 0.003
 GRASP_ACROSS_TOL_M = 0.004  # less than FIXED_JAW_CLEAR_M: the fixed jaw stays off the object
 GRASP_ALONG_TOL_M = 0.015
 GRASP_TOP_FRACTION = 0.7
@@ -222,6 +229,7 @@ class Plan:
     tcp: tuple[float, float, float]  # where the TCP (the fixed jaw) is then
     check: int  # after this leg the tip must be around the object (-1: no check)
     top_z: float  # ... and below this height
+    on_floor: bool = False  # the grip is within FLOOR_MARGIN_M of the node's TCP floor
 
 
 def plan_record(plan: Plan) -> dict[str, Any]:
@@ -297,8 +305,15 @@ def plan_pick_at(
     if limits is None:
         limits = pa.robot_record(s, "")["limits"]
     floor = limits.get("tcp_floor_m")
-    low = max(GRASP_LOW_M, (floor if _finite(floor) else 0.0) - z_table_m + FLOOR_MARGIN_M)
-    target = (float(x), float(y), z_table_m + min(low, object_height / 2))
+    floor_rel = (floor if _finite(floor) else 0.0) - z_table_m  # above the table
+    low = max(GRASP_LOW_M, floor_rel + FLOOR_MARGIN_M)
+    grip = max(floor_rel, min(low, object_height / 2))
+    if object_height - grip < MIN_JAW_OVERLAP_M:
+        raise RouteAbort(f"refused before moving: the object is too short to grip: its top is "
+                         f"{(object_height - grip) * 1000:.0f} mm above the lowest grip "
+                         f"({grip * 1000:.0f} mm, the node's floor), under "
+                         f"{MIN_JAW_OVERLAP_M * 1000:.0f} mm")  # fmt: skip
+    target = (float(x), float(y), z_table_m + grip)
     # The jaws straddle the object either way round (the TCP, at the fixed jaw, beside it on
     # the side away from where the moving jaw opens): take the side whose wrist roll is
     # closer to the start's (the shorter turn), or the other if the planner or the node's
@@ -334,7 +349,8 @@ def plan_pick_at(
     pa._preflight(s, legs[0], start)
     return Plan(start=start, legs=legs, watch_from=close, watch_to=len(legs), target=target,
                 tcp=tcp,
-                check=close - 1, top_z=z_table_m + GRASP_TOP_FRACTION * object_height)
+                check=close - 1, top_z=z_table_m + GRASP_TOP_FRACTION * object_height,
+                on_floor=grip < floor_rel + FLOOR_MARGIN_M)
 
 
 def holding_problem(st: dict[str, Any], holding: dict[str, Any]) -> str | None:
@@ -574,7 +590,11 @@ def run_pick_tool(
                         f"gripper to {close_pct(width):.1f} % for {width * 1000:.0f} mm "
                         f"across, and hold it; the "
                         f"fixed jaw (the tip) comes down beside it at ({plan.tcp[0]:.3f}, "
-                        f"{plan.tcp[1]:+.3f}). Route: "
+                        f"{plan.tcp[1]:+.3f}). "
+                        + ("The grip is at the node's TCP floor: the tip may settle a few mm "
+                           "lower, which the node reports as below_floor. " if plan.on_floor
+                           else "")
+                        + "Route: "
                         f"{'; '.join(describe(plan))}"), True  # fmt: skip
             # an older pick's record must not outlive a new pick that fails partway
             holding_file().unlink(missing_ok=True)

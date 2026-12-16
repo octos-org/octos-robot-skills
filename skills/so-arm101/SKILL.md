@@ -244,7 +244,10 @@ Served by octos, and over the bridge's `/mcp` when `OCTOS_SKILL_DIR` points here
   node package's own pick planner (`so_arm101_node.pick`), so `SO101_NODE_SRC` must point
   at a so-arm101-dora-node checkout unless the package is installed.
   - **`pick_at(x, y)`:** from rest with torque off, the gripper opens wide, the tip comes
-    down low in the object (`object_height`, default 3 cm, at most 5 cm) along an
+    down low in the object (`object_height`, default 3 cm, at most 5 cm: gripped 8 mm
+    up, at most at half its height, and never below the node's TCP floor; a short object is
+    gripped on the floor, where the arm may settle a few mm lower and the node reports
+    below_floor, and one whose top would be under 3 mm above that grip is refused) along an
     approach tilted 60 degrees below the horizontal (straight down is mostly out of reach
     on the table), the gripper closes until the object blocks it, and the arm lifts and
     backs out. It ends **holding the object, powered**. `object_width` (default 3 cm,

@@ -415,10 +415,19 @@ def test_a_pose_that_changes_before_power_moves_nothing(env):
     assert f"{NS}.move_to_joint_state" not in [v for v, _ in node.calls]
 
 
-def test_the_whole_route_is_checked_against_the_nodes_floor_before_power(env):
-    """The planner does not know the node's TCP floor: a grasp below it is refused by the
-    route check before anything is powered, not by the node halfway down."""
-    node = ObjectBridge(floor=0.02)  # above the 15 mm grasp
+def test_the_whole_route_is_checked_against_the_nodes_floor_before_power(env, monkeypatch):
+    """A route below the node's TCP floor is refused by the route check before anything is
+    powered, not by the node halfway down. (The planner grips no lower than the floor it is
+    told; here it is not told, so its 8 mm grasp is under the node's 20 mm floor.)"""
+    real = pa.robot_record
+
+    def without_floor(s, bridge_id):
+        rec = real(s, bridge_id)
+        limits = {k: v for k, v in rec["limits"].items() if k != "tcp_floor_m"}
+        return rec | {"limits": limits}
+
+    monkeypatch.setattr(pa, "robot_record", without_floor)
+    node = ObjectBridge(floor=0.02)
     out, ok = pick(node, env)
     assert not ok and "route refused before moving" in out and not _moved(node)
 
