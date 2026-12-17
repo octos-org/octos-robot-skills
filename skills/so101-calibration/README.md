@@ -13,6 +13,7 @@ The procedure is in `SKILL.md`. This file documents the tools:
 | `scripts/handeye_sweep.py` | Part C: hand-eye sweep, then the fit | **yes** |
 | `scripts/mark_table_points.py` | check: mark known table points with the tip (ground truth) | **yes** |
 | `scripts/point_at.py` | hover the tip above an object briefly, then rest (so-arm101's `point_at` tool; `--go` needs a matching dry run and the node's lease, as the tool does) | **yes** |
+| `scripts/pick_place.py` | pick an object up and put it down elsewhere (so-arm101's `pick_at` / `place_at` tools; the node's pick planner via `SO101_NODE_SRC`) | **yes** |
 | `scripts/so101_route.py` | bridge client and route runner shared by Parts B, C and the check | (via B, C) |
 | `scripts/so101_kinematics.py` | the node's forward kinematics, vertical-gripper solver, the node's route rules | no |
 

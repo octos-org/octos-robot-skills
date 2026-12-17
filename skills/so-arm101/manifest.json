@@ -2,7 +2,7 @@
   "name": "so-arm101",
   "version": "0.1.0",
   "author": "dorarobotics",
-  "description": "High-level tools for the real SO-101 arm (so_arm101_node over its SPEC bridge): find the object with the calibrated overhead camera and point at it.",
+  "description": "High-level tools for the real SO-101 arm (so_arm101_node over its SPEC bridge): find the object with the calibrated overhead camera, point at it, pick it up and put it down.",
   "timeout_secs": 120,
   "requires_network": true,
   "tools": [
@@ -23,6 +23,35 @@
           "y": { "type": "number", "description": "object y in meters" },
           "object_height": { "type": "number", "description": "object height in meters (default 0.03)" },
           "dwell_s": { "type": "number", "description": "seconds to hold above the object (default 2, at most 10)" },
+          "go": { "type": "boolean", "description": "true to move the arm; false (default) for a dry run" }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "pick_at",
+      "safety_tier": "safe_motion",
+      "description": "Pick up the object on the table at (x, y), from get_object_position: from rest, open the gripper, come down along an approach tilted 60 degrees below the horizontal, close until the object blocks the gripper, lift and back out. It ends holding the object, powered; put it down with place_at. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same pick (same robot, target, object_height and table) passed in the last 10 minutes (one dry run allows one go). It stops and holds if the gripper closes on nothing or the object slips.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number", "description": "object x in meters (robot base frame), from get_object_position" },
+          "y": { "type": "number", "description": "object y in meters" },
+          "object_height": { "type": "number", "description": "object height in meters (default 0.03, at most 0.05)" },
+          "go": { "type": "boolean", "description": "true to move the arm; false (default) for a dry run" }
+        },
+        "required": ["x", "y"]
+      }
+    },
+    {
+      "name": "place_at",
+      "safety_tier": "safe_motion",
+      "description": "Put the object held since pick_at down on the table at (x, y): over to it, down until the object rests on the table, open, up, and back to rest with torque off. Only from the pose pick_at left the arm in, on the same robot, still holding. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same place passed in the last 10 minutes (one dry run allows one go).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number", "description": "place x in meters (robot base frame)" },
+          "y": { "type": "number", "description": "place y in meters" },
           "go": { "type": "boolean", "description": "true to move the arm; false (default) for a dry run" }
         },
         "required": ["x", "y"]

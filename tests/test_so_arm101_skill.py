@@ -86,7 +86,7 @@ def test_get_object_position_comes_from_the_camera(tmp_path):
         ("point_at", {"x": 0.2, "y": 0.0}, {}, "SO101_Z_TABLE"),
         ("point_at", {"x": 0.2, "y": 0.0}, {"SO101_Z_TABLE": "nan"}, "SO101_Z_TABLE"),
         ("point_at", {"x": 0.2, "y": 0.0, "go": "yes"}, {"SO101_Z_TABLE": "0"}, "true or false"),
-        ("pick_at", {"x": 0.2, "y": 0.0}, {}, "unknown tool"),
+        ("grab_at", {"x": 0.2, "y": 0.0}, {}, "unknown tool"),
         (
             "get_object_position",
             {},

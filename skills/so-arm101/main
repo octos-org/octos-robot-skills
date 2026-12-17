@@ -9,6 +9,9 @@ bool}. Tools (see manifest.json):
                        (so101-localization's object_position, config SO101_OBJECT_CAMERA)
   point_at             hover the gripper tip above (x, y) briefly, then rest
                        (so101-calibration's point_at.py; a dry run unless go is true)
+  pick_at              grip the object at (x, y) and hold it up, powered
+  place_at             put the held object down at (x, y), then rest, torque off
+                       (both so101-calibration's pick_place.py; dry runs unless go)
 
 Environment:
 
@@ -19,7 +22,10 @@ Environment:
   ARM_BRIDGE_URL       the arm's bridge (default http://127.0.0.1:8773)
   SO101_OBJECT_CAMERA  camera config for get_object_position (see so101's SKILL.md)
   SO101_Z_TABLE        the table's height in the base frame (m), required by point_at
-  SO101_TABLE          the Part B result (table_height.json) point_at checks against
+                       and pick_at
+  SO101_TABLE          the Part B result (table_height.json) they check against
+  SO101_NODE_SRC       a so-arm101-dora-node checkout, for its pick planner (pick_at,
+                       place_at), unless so_arm101_node is installed
 """
 
 import json
@@ -71,26 +77,68 @@ def get_object_position():
     return camera_object_position()
 
 
+def _z_table():
+    try:
+        z_table = float(os.environ["SO101_Z_TABLE"])
+    except (KeyError, ValueError):
+        return None
+    return z_table if math.isfinite(z_table) else None
+
+
+def _bridge(bridge):
+    from so101_route import Bridge
+
+    url = os.environ.get("ARM_BRIDGE_URL", "http://127.0.0.1:8773")
+    bridge = bridge or Bridge(url)
+    return bridge, getattr(bridge, "base_url", url)
+
+
+def _table_path():
+    return Path(os.environ.get("SO101_TABLE", "data/stage5/table_height.json"))
+
+
 def point_at(args, bridge=None):
     """so101-calibration's point_at.run_tool: the dry run, or a go bound to one and holding
     the node's motion lease (the same checks as that script's command line)."""
     pa = _point_at_module()
-    from so101_route import Bridge
-
-    try:
-        z_table = float(os.environ["SO101_Z_TABLE"])
-    except (KeyError, ValueError):
-        z_table = float("nan")
-    if not math.isfinite(z_table):
+    z_table = _z_table()
+    if z_table is None:
         return (
             "ERROR: point_at needs SO101_Z_TABLE, the table's height in the base frame (m)",
             False,
         )
-    table_path = Path(os.environ.get("SO101_TABLE", "data/stage5/table_height.json"))
-    url = os.environ.get("ARM_BRIDGE_URL", "http://127.0.0.1:8773")
-    bridge = bridge or Bridge(url)
-    return pa.run_tool(args, bridge, getattr(bridge, "base_url", url), z_table=z_table,
-                       table_path=table_path, table_label="SO101_TABLE")  # fmt: skip
+    bridge, bridge_id = _bridge(bridge)
+    return pa.run_tool(args, bridge, bridge_id, z_table=z_table, table_path=_table_path(),
+                       table_label="SO101_TABLE")  # fmt: skip
+
+
+def _pick_place_module():
+    _scripts("SO101_CALIBRATION_DIR", "so101-calibration",
+             ["pick_place.py", "point_at.py", "so101_route.py"])  # fmt: skip
+    import pick_place
+
+    return pick_place
+
+
+def pick_at(args, bridge=None):
+    """so101-calibration's pick_place.run_pick_tool (dry run, or a go bound to one)."""
+    pp = _pick_place_module()
+    z_table = _z_table()
+    if z_table is None:
+        return (
+            "ERROR: pick_at needs SO101_Z_TABLE, the table's height in the base frame (m)",
+            False,
+        )
+    bridge, bridge_id = _bridge(bridge)
+    return pp.run_pick_tool(args, bridge, bridge_id, z_table=z_table,
+                            table_path=_table_path(), table_label="SO101_TABLE")  # fmt: skip
+
+
+def place_at(args, bridge=None):
+    """so101-calibration's pick_place.run_place_tool (dry run, or a go bound to one)."""
+    pp = _pick_place_module()
+    bridge, bridge_id = _bridge(bridge)
+    return pp.run_place_tool(args, bridge, bridge_id)
 
 
 def run(tool, args, bridge=None):
@@ -99,9 +147,14 @@ def run(tool, args, bridge=None):
             return get_object_position()
         if tool == "point_at":
             return point_at(args, bridge)
+        if tool == "pick_at":
+            return pick_at(args, bridge)
+        if tool == "place_at":
+            return place_at(args, bridge)
     except MissingScripts as exc:
         return f"ERROR: {exc}", False
-    return f"ERROR: unknown tool '{tool}' (get_object_position, point_at)", False
+    return (f"ERROR: unknown tool '{tool}' (get_object_position, point_at, pick_at, "
+            "place_at)"), False
 
 
 def needs_reexec(python, executable, active):

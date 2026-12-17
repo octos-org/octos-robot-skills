@@ -230,11 +230,67 @@ Served by octos, and over the bridge's `/mcp` when `OCTOS_SKILL_DIR` points here
   - **The table file is read once:** the content checked and the hash recorded are the
     same bytes.
 
+- **`pick_at`** and **`place_at`** (tier `safe_motion`): pick the object up and put it
+  down elsewhere, through so101-calibration's `pick_place.py`. The waypoints come from the
+  node package's own pick planner (`so_arm101_node.pick`), so `SO101_NODE_SRC` must point
+  at a so-arm101-dora-node checkout unless the package is installed.
+  - **`pick_at(x, y)`:** from rest with torque off, the gripper opens wide, the tip comes
+    down low in the object (`object_height`, default 3 cm, at most 5 cm) along an
+    approach tilted 60 degrees below the horizontal (straight down is mostly out of reach
+    on the table), the gripper closes until the object blocks it, and the arm lifts and
+    backs out. It ends **holding the object, powered**.
+  - **`place_at(x, y)`:** from exactly the pose `pick_at` left the arm in (checked within
+    1 degree), on the same robot, within 10 minutes and still holding, it carries the
+    object 6 cm up, lowers it until it rests on the table, opens, rises straight up, and
+    goes back to rest with torque off.
+  - **The same guards as `point_at`:**
+    - each tool is a dry run unless `go`;
+    - a `go` needs a dry run of exactly that motion on the same robot (`robot_id`) from
+      the last 10 minutes, and each dry run allows one `go`; the `go` solves the route from
+      the dry run's start, so joint readings a tick off do not change its legs, and it is
+      refused if the arm has moved more than 1 degree since;
+    - each `go` holds the node's lease from its first plan to its last command;
+    - every leg is planned by the node before it moves, and the whole route is checked
+      against the joint margins and the TCP floor before anything is powered.
+  - **The grasp aims low, and is checked before the close:** the node settles each joint
+    within 2 degrees, and under gravity that left the tip 8 mm above a mid-height grasp on
+    the real arm (the jaws closed above the object). So the tip aims 8 mm above the table
+    (at least 3 mm above the node's TCP floor, never above the object's mid-height), and
+    before the close the tip measured from the joints the node reports must be around the
+    object: within 4 mm across the jaws, 15 mm along the approach, and below 70 % of the
+    object's height. Otherwise it stops and holds without closing. Nothing commands past a
+    goal to cancel the sag: the node's settle check would call that goal not reached.
+  - **The fixed jaw comes down beside the object:** only one jaw moves, and the tip (TCP)
+    is at the fixed one. With the tip over the object's middle the fixed jaw came down on
+    top of it on the real arm. So the tip goes 26 mm from the middle (the 3 cm object's
+    half-diagonal, 21 mm, plus 5 mm), on the side away from where the moving jaw opens, so
+    the fixed jaw clears the object however it is turned; the check before the close
+    allows 4 mm across the jaws (less than that 5 mm). Fully open, the moving jaw is swung
+    about 90 degrees out of the way. Closing, it pushes the object flat against the fixed
+    jaw; `place_at` puts the tip back by half the object's width, so the object's middle
+    lands on the place asked for.
+  - **The jaws open across the object:** the moving jaw opens along the TCP's -y axis (seen
+    on the real arm at the pregrasp; the node's planner sets the TCP x axis, so the grasp
+    gives it the x that makes -y the opening). The grasp makes that direction level and
+    square to the approach, so the jaws straddle the object; at the rest roll they already
+    nearly do, so the wrist turns only a few degrees. Both ways round are planned; the one
+    with the smaller wrist turn is used.
+  - **The gripper is watched, and closes gently:** from the close on (and in `place_at`
+    until the release) the node must report `gripper_blocked`. A close on nothing, or an
+    object that slips, stops and holds where it is. The close goal is 14 % open, a little
+    past where the jaws meet the 3 cm object (18.9 %, pinched by hand): closing toward 0 %
+    pushed at the gripper's torque cap and tripped the servo's overload on the real arm.
+  - **Between the two:** the arm holds the object, powered, with no lease. Call
+    `place_at` next; if it cannot go, stop and put the object down by hand only after
+    `disable_torque` with the arm supported.
+
 Environment for `main`:
 
 - `SO101_SKILL_PYTHON`: an interpreter with numpy and OpenCV (the bridge's venv may have
   neither); `main` re-executes itself with it, once. Paths are compared as given, not
   resolved: two virtual environments on one base Python are different interpreters.
+- `SO101_NODE_SRC`: a so-arm101-dora-node checkout, for its pick planner (`pick_at`,
+  `place_at`), unless `so_arm101_node` is installed.
 - `SO101_LOCALIZATION_DIR`, `SO101_CALIBRATION_DIR`: the scripts directories of the
   so101-localization and so101-calibration skills this one uses (default: the sibling
   skills'). A copy of this skill on its own needs them set; without, the tools answer

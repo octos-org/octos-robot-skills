@@ -311,23 +311,28 @@ def point_at(
 # its last command.
 
 
-def dry_run_file() -> Path:
+def dry_run_file(tool: str = "point_at") -> Path:
+    """Where ``tool``'s last dry run is remembered (each tool has its own record)."""
     tmp = Path(os.environ.get("TMPDIR", "/tmp"))
-    return tmp / f"so_arm101_point_at_dry_run_{os.getuid()}.json"
+    return tmp / f"so_arm101_{tool}_dry_run_{os.getuid()}.json"
 
 
-def write_dry_run(record: dict[str, Any]) -> None:
-    """Replace the dry-run record in one step, so a reader never sees half of it."""
-    path = dry_run_file()
+def _write_json_atomically(path: Path, data: Any) -> None:
+    """Replace ``path`` in one step, so a reader never sees half of it."""
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(json.dumps(record))
+    tmp.write_text(json.dumps(data, allow_nan=False))  # strict JSON: no NaN or Infinity
     os.replace(tmp, path)
 
 
-def claim_dry_run() -> dict[str, Any] | None:
+def write_dry_run(record: dict[str, Any], tool: str = "point_at") -> None:
+    """Replace the dry-run record in one step, so a reader never sees half of it."""
+    _write_json_atomically(dry_run_file(tool), record)
+
+
+def claim_dry_run(tool: str = "point_at") -> dict[str, Any] | None:
     """Take the dry-run record, or None. The rename is atomic: of two concurrent gos, one
     gets it and the other finds nothing, so one dry run allows at most one go."""
-    path = dry_run_file()
+    path = dry_run_file(tool)
     claimed = path.with_name(f"{path.name}.{uuid.uuid4().hex}.claimed")
     try:
         os.rename(path, claimed)
@@ -342,14 +347,13 @@ def claim_dry_run() -> dict[str, Any] | None:
     return record if isinstance(record, dict) else None
 
 
-def motion_setup(
-    args: dict[str, Any], bridge_id: str, s: Session, z_table: float, table_path: Path,
-    table_sha: str | None,
-) -> dict[str, Any]:  # fmt: skip
-    """Everything a dry run checked and a go would use: the robot (the node's robot_id, its
-    bridge, arm, rest pose, joint ranges and limits) and the motion (target, object height,
-    dwell, table height and the Part B evidence file's content). A go must match it."""
-    caps = s.bridge.call("robot.get_capabilities")
+def robot_record(s: Session, bridge_id: str) -> dict[str, Any]:
+    """The robot a dry run was made for: the node's robot_id, its bridge, arm, rest pose,
+    joint ranges and limits (speed cap, margins, floor, tracking). A go must match it."""
+    if isinstance(s.capabilities, dict):  # as connect() read them
+        caps = {"ok": True, "data": s.capabilities}
+    else:
+        caps = s.bridge.call("robot.get_capabilities")
     data = (caps.get("data") or {}) if caps.get("ok") else {}
     limits = data.get("limits")
     if not isinstance(limits, dict):
@@ -360,16 +364,24 @@ def motion_setup(
             "the node advertises no robot_id, so a dry run cannot be bound to this robot "
             "(another robot behind the same bridge address would pass); nothing was done"
         )
-    setup = {
-        "robot": {"robot_id": robot_id, "bridge": bridge_id, "arm": s.arm, "rest": s.rest,
-                  "bounds": s.bounds, "limits": limits},
-        "motion": {"x": float(args["x"]), "y": float(args["y"]),
-                   "object_height": float(args.get("object_height", OBJECT_HEIGHT_M)),
-                   "dwell_s": float(args.get("dwell_s", DEFAULT_DWELL_S)),
-                   "z_table_m": z_table, "table": str(table_path.absolute()),
-                   "table_sha256": table_sha},
-    }  # fmt: skip
-    return json.loads(json.dumps(setup))  # as a record holds it
+    robot = {"robot_id": robot_id, "bridge": bridge_id, "arm": s.arm, "rest": s.rest,
+             "bounds": s.bounds, "limits": limits}  # fmt: skip
+    return json.loads(json.dumps(robot))  # as a record holds it
+
+
+def motion_setup(
+    args: dict[str, Any], bridge_id: str, s: Session, z_table: float, table_path: Path,
+    table_sha: str | None,
+) -> dict[str, Any]:  # fmt: skip
+    """Everything a dry run checked and a go would use: the robot (robot_record) and the
+    motion (target, object height, dwell, table height and the Part B evidence file's
+    content). A go must match it."""
+    motion = {"x": float(args["x"]), "y": float(args["y"]),
+              "object_height": float(args.get("object_height", OBJECT_HEIGHT_M)),
+              "dwell_s": float(args.get("dwell_s", DEFAULT_DWELL_S)),
+              "z_table_m": z_table, "table": str(table_path.absolute()),
+              "table_sha256": table_sha}  # fmt: skip
+    return {"robot": robot_record(s, bridge_id), "motion": json.loads(json.dumps(motion))}
 
 
 def plan_problem(was: Any, now: dict[str, Any]) -> str | None:

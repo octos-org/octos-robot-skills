@@ -301,6 +301,7 @@ class Session:
     # The verbs a lease covers (the node's advert), or None if the node grants no lease.
     leased_verbs: frozenset[str] | None = None
     lease_id: str | None = None  # set inside leased()
+    last_move: dict[str, Any] = field(default_factory=dict)  # data of run_leg's last move
     lease_ttl_s: float | None = None
     # When the lease was last renewed (monotonic, taken when the request was sent): by
     # acquiring it, by a motion command the node accepted, or by renew_lease().
@@ -312,6 +313,8 @@ class Session:
     # While set: no state read starts after this monotonic time, and none may run past it.
     read_deadline: float | None = None
     read_deadline_what: str = ""
+    # The capabilities connect() read (one tool call makes one Session, so they are current)
+    capabilities: dict[str, Any] | None = None
 
     @classmethod
     def connect(cls, bridge: Any, arm: str | None = None) -> Session:
@@ -345,6 +348,7 @@ class Session:
             margin_deg=float(limits.get("joint_margin_deg", 5.0)),
             floor_m=limits.get("tcp_floor_m"),
             leased_verbs=leased_verbs,
+            capabilities=data,
         )
 
     # -- the motion lease -----------------------------------------------------
@@ -576,6 +580,7 @@ class Session:
         )
         if not move.get("ok"):
             raise RouteAbort(f"{leg.label}: move failed: {move.get('code')} {move.get('msg')}")
+        self.last_move = dict(move.get("data") or {})  # gripper_blocked and all
         self.log.append({"event": "leg_done", "leg": leg.label, "joints": move["data"]["joints"]})
         return move["data"]["joints"]
 

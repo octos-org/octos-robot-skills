@@ -35,7 +35,17 @@ jobs:
       - name: Unit + component tests
         working-directory: bridge
         run: pytest -v
+      - name: The SO-101 node's pick planner, pinned
+        # so-arm101's pick_at / place_at plan with so_arm101_node.pick; their tests skip
+        # without it and fail if SO101_NODE_SRC points at a checkout that does not import.
+        # Cloned outside the workspace. Bump the SHA deliberately.
+        run: |
+          git clone --quiet https://github.com/dorobot-org/so-arm101-dora-node "$RUNNER_TEMP/so-arm101-dora-node"
+          git -C "$RUNNER_TEMP/so-arm101-dora-node" checkout --quiet e115c43958e0a7eb37a37df0320b093d37303c39
       - name: Repo-level tests (skills, dataflows, examples)
+        # OpenCV for skills/so101-calibration (tests/test_so101_intrinsics.py skips without it)
+        env:
+          SO101_NODE_SRC: ${{ runner.temp }}/so-arm101-dora-node
         run: |
           pip install "opencv-python-headless>=4.5,<5"
           pytest -v tests
