@@ -9,8 +9,14 @@
     {
       "name": "get_object_position",
       "safety_tier": "observe",
-      "description": "Return the (x, y) position in meters (robot base frame) of the object on the table, from the calibrated overhead camera, e.g. 'x=0.185, y=-0.025'. An ERROR answer means no single object was found. Call this before point_at.",
-      "input_schema": { "type": "object", "properties": {} }
+      "description": "Return the (x, y) position in meters (robot base frame) of an object on the table, from the calibrated overhead camera, e.g. 'x=0.185, y=-0.025'. Without name it finds the one dark object by colour; with name (e.g. 'the black cube', 'the plate') a vision model finds that object. An ERROR answer means it was not found (or, by colour, not exactly one). Call this before point_at, pick_at and place_at.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "what to find, e.g. 'the plate' (default: the one dark object, by colour)" },
+          "object_height": { "type": "number", "description": "its height in meters (default 0.03; the answer is taken at half of it); a flat plate: about twice its floor's height" }
+        }
+      }
     },
     {
       "name": "point_at",
@@ -46,12 +52,13 @@
     {
       "name": "place_at",
       "safety_tier": "safe_motion",
-      "description": "Put the object held since pick_at down on the table at (x, y): over to it, down until the object rests on the table, open, up, and back to rest with torque off. Only from the pose pick_at left the arm in, on the same robot, still holding. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same place passed in the last 10 minutes (one dry run allows one go).",
+      "description": "Put the object held since pick_at down at (x, y): over to it, down until the object rests on the table (or on a surface surface_height above it, e.g. inside a plate found with get_object_position), open, up, and back to rest with torque off. Only from the pose pick_at left the arm in, on the same robot, still holding. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same place passed in the last 10 minutes (one dry run allows one go).",
       "input_schema": {
         "type": "object",
         "properties": {
           "x": { "type": "number", "description": "place x in meters (robot base frame)" },
           "y": { "type": "number", "description": "place y in meters" },
+          "surface_height": { "type": "number", "description": "height of what the object is set down on, above the table, in meters (default 0, at most 0.03), e.g. a plate's floor" },
           "go": { "type": "boolean", "description": "true to move the arm; false (default) for a dry run" }
         },
         "required": ["x", "y"]

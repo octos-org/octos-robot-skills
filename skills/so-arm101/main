@@ -69,12 +69,13 @@ def _point_at_module():
     return point_at
 
 
-def get_object_position():
+def get_object_position(args=None):
     _scripts("SO101_LOCALIZATION_DIR", "so101-localization",
-             ["object_position.py", "locate_object.py"])  # fmt: skip
+             ["object_position.py", "locate_object.py", "vision_locate.py"])  # fmt: skip
     from object_position import camera_object_position
 
-    return camera_object_position()
+    args = args or {}
+    return camera_object_position(name=args.get("name"), object_height=args.get("object_height"))
 
 
 def _z_table():
@@ -144,7 +145,7 @@ def place_at(args, bridge=None):
 def run(tool, args, bridge=None):
     try:
         if tool == "get_object_position":
-            return get_object_position()
+            return get_object_position(args)
         if tool == "point_at":
             return point_at(args, bridge)
         if tool == "pick_at":

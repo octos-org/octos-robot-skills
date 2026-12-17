@@ -175,6 +175,15 @@ Served by octos, and over the bridge's `/mcp` when `OCTOS_SKILL_DIR` points here
   `object_position` and the camera config in `SO101_OBJECT_CAMERA` (format in
   `skills/so101/SKILL.md`). None or several objects is an `ERROR:` answer, and a saved
   frame (`image`) answers `REPLAY of ...`, never a live position.
+  - **By name:** with `name` (e.g. `"the black cube"`, `"the plate"`) a vision model
+    (Claude Opus 5.5 by default, the config's `vision: {"model", "key_file"}`) gives
+    the object's pixel instead of the colour segmentation; the same calibration,
+    search areas and camera check apply, and "not found" (or an answer outside the
+    search area or on the arm) is an `ERROR:`, never a guess. Phase 2 measured it as
+    accurate as the colour baseline on the cube (20/20 within 10 mm), about 1.6 s a
+    call. `object_height` sets the plane the pixel is taken at (half of it); for a flat
+    plate give about twice its floor's height. The skill's interpreter
+    (`SO101_SKILL_PYTHON`) needs the `anthropic` package.
 - **`point_at`** (tier `safe_motion`): from rest, above `(x, y)`, down until the tip is 2
   cm above the object's top (`object_height`, default 3 cm, at most 3 cm), hold
   `dwell_s` (default 2 s, at most 10 s), then back to rest with torque off. It uses
@@ -239,10 +248,14 @@ Served by octos, and over the bridge's `/mcp` when `OCTOS_SKILL_DIR` points here
     approach tilted 60 degrees below the horizontal (straight down is mostly out of reach
     on the table), the gripper closes until the object blocks it, and the arm lifts and
     backs out. It ends **holding the object, powered**.
-  - **`place_at(x, y)`:** from exactly the pose `pick_at` left the arm in (checked within
-    1 degree), on the same robot, within 10 minutes and still holding, it carries the
-    object 6 cm up, lowers it until it rests on the table, opens, rises straight up, and
-    goes back to rest with torque off.
+  - **`place_at(x, y[, surface_height])`:** from exactly the pose `pick_at` left the arm in
+    (checked within 1 degree), on the same robot, within 10 minutes and still holding,
+    it carries the object 6 cm up (3 cm above the release for a raised surface), lowers
+    it until it rests on the table or on a surface `surface_height` above it (at most
+    3 cm, e.g. a plate's floor), opens to 40 % (a fully open moving jaw swings wide
+    enough to catch a plate's rim), rises straight up, and goes back to rest with torque
+    off. "Put the cube into the plate": `get_object_position(name="the plate")`, then
+    `place_at` at that (x, y) with the plate's floor height.
   - **The same guards as `point_at`:**
     - each tool is a dry run unless `go`;
     - a `go` needs a dry run of exactly that motion on the same robot (`robot_id`) from

@@ -74,6 +74,12 @@ python3 scripts/locate_object.py \
   object whose colour is not on the arm (the SO-101 is often orange, with black
   servos) or the marker (blue). `black` is any hue with V <= 70: shadows on a white
   table stay above that, but monitors and cables do not.
+- **By name:** `--ask "the plate"` (instead of a colour) asks a vision model
+  (`scripts/vision_locate.py`: Claude Opus 5.5 through the official `anthropic` SDK,
+  structured JSON output, refusals re-run on a fallback model) for the named object's
+  centre pixel; `--vision-model` and `--key-file` (a file holding only the key; else the
+  SDK's own lookup) are optional. An answer that is not found, off the image, outside the
+  `--include` areas or inside an `--exclude` area is "none" with a `why`, never a guess.
 - **Height:** `--object-height` is the object's height in metres. The blob is the
   top face plus the sides the camera sees, so its centroid is unprojected at half
   that height above the calibration's table height.

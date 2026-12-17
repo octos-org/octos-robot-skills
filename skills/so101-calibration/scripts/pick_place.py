@@ -9,9 +9,10 @@ so-arm101 skill's pick_at and place_at tools.
   object (GRASP_LOW_M), checks from the joints the node reports that the tip is around the
   object, closes until the node reports the gripper blocked (the object is between the
   jaws), lifts and backs out. It ends holding the object, powered.
-- place_at(x, y): from exactly that pose, still holding, over to (x, y) at TRANSFER_Z_M,
-  down until the object rests on the table (PLACE_DROP_M above it), open, straight up,
-  and back to rest with torque off.
+- place_at(x, y[, surface_height]): from exactly that pose, still holding, over to (x, y)
+  at TRANSFER_Z_M (higher for a raised surface), down until the object rests on the table
+  or on a surface ``surface_height`` above it, e.g. a plate's floor (PLACE_DROP_M above
+  it), open to RELEASE_PCT, straight up, and back to rest with torque off.
 
 The waypoints come from the node package's own planner (so_arm101_node.pick: plan_pick,
 plan_place, thin), imported from SO101_NODE_SRC (a so-arm101-dora-node checkout) or the
@@ -55,6 +56,13 @@ LIFT_M = 0.04
 TRANSFER_Z_M = 0.06  # TCP height while carrying
 PLACE_DROP_M = 0.005  # the object is let go this far above the table
 OPEN_PCT = 100.0
+# The release opens only this far (the jaws meet the 3 cm object at 18.9 %): a fully open
+# moving jaw swings wide and could catch a plate's rim.
+RELEASE_PCT = 40.0
+# A raised surface (a plate's floor) at most this high; the carry stays CARRY_CLEAR_M above
+# the release, so the held object clears a rim up to about MAX_SURFACE_M + 2 cm.
+MAX_SURFACE_M = 0.03
+CARRY_CLEAR_M = 0.03
 # The jaws pinched on the 3 cm object by hand read 18.9 % open. Closing toward 0 % left the
 # servo pushing 19 % short of its goal at the gripper's torque cap once it met the object, and
 # on the real arm that tripped the servo's overload protection within the node's 1.5 s settle
@@ -116,12 +124,17 @@ def holding_file() -> Path:
     return tmp / f"so_arm101_holding_{os.getuid()}.json"
 
 
-def _profile(pick: Any, limits: dict[str, Any]) -> Any:
+def _profile(
+    pick: Any, limits: dict[str, Any], *, open_pct: float = OPEN_PCT,
+    transfer_z: float = TRANSFER_Z_M,
+) -> Any:  # fmt: skip
+    """The planner profile: ``open_pct`` is how far the gripper opens (the pregrasp for a
+    pick, the release for a place), ``transfer_z`` the TCP height while carrying."""
     top = float(limits.get("max_speed_deg_s", 30.0))
     speeds = {stage: min(v, top) for stage, v in pick.Profile().speeds.items()}
     return pick.Profile(
-        approach_m=APPROACH_M, staging_z=None, transfer_z=TRANSFER_Z_M, lift_m=LIFT_M,
-        open_pct=OPEN_PCT, pregrasp_pct=OPEN_PCT, grasp_pct=CLOSE_PCT, speeds=speeds,
+        approach_m=APPROACH_M, staging_z=None, transfer_z=transfer_z, lift_m=LIFT_M,
+        open_pct=open_pct, pregrasp_pct=OPEN_PCT, grasp_pct=CLOSE_PCT, speeds=speeds,
     )  # fmt: skip
 
 
@@ -308,11 +321,15 @@ def holding_problem(st: dict[str, Any], holding: dict[str, Any]) -> str | None:
 
 def plan_place_at(
     s: Session, holding: dict[str, Any], *, x: float, y: float, seed: Any = None,
-    limits: dict[str, Any] | None = None,
+    surface_height: float = 0.0, limits: dict[str, Any] | None = None,
 ) -> Plan:  # fmt: skip
     """Plan the place from where pick_at left the arm and have the node check its first
     leg; RouteAbort on any refusal. ``seed``: a go's dry-run start (see _planning_start);
-    ``limits``: the node's, as the tool already read them (read here if not given)."""
+    ``surface_height``: what the object is set down on, above the table (m); ``limits``:
+    the node's, as the tool already read them (read here if not given)."""
+    if not (_finite(surface_height) and 0.0 <= surface_height <= MAX_SURFACE_M):
+        raise RouteAbort(f"refused before moving: surface_height must be 0..{MAX_SURFACE_M} m, "
+                         f"got {surface_height}")  # fmt: skip
     problem = _target_problem(x, y)
     if problem:
         raise RouteAbort(f"refused before moving: {problem}")
@@ -325,13 +342,15 @@ def plan_place_at(
     if limits is None:
         limits = pa.robot_record(s, "")["limits"]
     gx, gy, gz = holding["grasp"]
-    target = (float(x), float(y), gz + PLACE_DROP_M)
+    target = (float(x), float(y), gz + surface_height + PLACE_DROP_M)
+    profile = _profile(pick, limits, open_pct=RELEASE_PCT,
+                       transfer_z=max(TRANSFER_Z_M, target[2] + CARRY_CLEAR_M))  # fmt: skip
     try:
         origin = _planning_start(start, seed)
 
         def plan(tcp: tuple[float, float, float]) -> list[Any]:
             return pick.plan_place(tcp, origin, _grasp(pick, gx, gy, gz), _bounds(pick, s),
-                                   _profile(pick, limits), dict(s.rest))  # fmt: skip
+                                   profile, dict(s.rest))  # fmt: skip
 
         # The object is held against the fixed jaw, its middle half its width from the TCP
         # where the moving jaw opens: put the TCP that far back from the target, that way as
@@ -556,6 +575,11 @@ def run_place_tool(args: dict[str, Any], bridge: Any, bridge_id: str) -> tuple[s
     if not 0 <= time.time() - holding["time"] <= HOLDING_VALID_S:
         return (f"ERROR: the pick is older than {HOLDING_VALID_S / 60:.0f} minutes; check the "
                 "arm, put the object down by hand if needed, and pick again"), False  # fmt: skip
+    surface = args.get("surface_height", 0.0)
+    if not (_finite(surface) and 0.0 <= surface <= MAX_SURFACE_M):
+        return (f"ERROR: refused before moving: surface_height must be 0..{MAX_SURFACE_M} m, "
+                f"got {surface!r}; nothing was done"), False  # fmt: skip
+    surface = float(surface)
     go = args.get("go", False)
     rec = pa.claim_dry_run("place_at") if go else None
     try:
@@ -565,15 +589,19 @@ def run_place_tool(args: dict[str, Any], bridge: Any, bridge_id: str) -> tuple[s
             if robot != holding["robot"]:
                 raise RouteAbort("the pick was made on another robot, bridge or arm setup")
             setup = {"robot": robot, "motion": {"x": float(args["x"]), "y": float(args["y"]),
+                                                "surface_height": surface,
                                                 "picked_at": holding["time"]}}  # fmt: skip
             plan = plan_place_at(s, holding, x=float(args["x"]), y=float(args["y"]),
-                                 seed=_dry_run_start(rec), limits=robot["limits"])  # fmt: skip
+                                 seed=_dry_run_start(rec), surface_height=surface,
+                                 limits=robot["limits"])  # fmt: skip
             problem = _bound_go("place_at", go, rec, setup, plan)
             if problem:
                 return problem, False
             if not go:
+                on = f" on a surface {surface * 1000:.0f} mm up" if surface else ""
                 return (f"DRY RUN (nothing moved): would place the object at "
-                        f"({plan.target[0]:.3f}, {plan.target[1]:+.3f}) m and go back to rest. "
+                        f"({plan.target[0]:.3f}, {plan.target[1]:+.3f}) m{on}, open to "
+                        f"{RELEASE_PCT:.0f} %, and go back to rest. "
                         f"Route: {'; '.join(describe(plan))}"), True  # fmt: skip
             _execute_place(s, plan)
     except RouteAbort as exc:
@@ -597,6 +625,8 @@ def main(argv: list[str] | None = None, bridge: Any = None) -> int:
     p.add_argument("--x", type=float, required=True)
     p.add_argument("--y", type=float, required=True)
     p.add_argument("--object-height", type=float, default=pa.OBJECT_HEIGHT_M)
+    p.add_argument("--surface-height", type=float, default=0.0,
+                   help="place_at: what the object is set down on, above the table (m)")
     p.add_argument("--z-table", type=float, default=0.0, help="known table height (m)")
     p.add_argument("--table", type=Path, default=Path("data/stage5/table_height.json"))
     a = p.parse_args(argv)
@@ -606,7 +636,7 @@ def main(argv: list[str] | None = None, bridge: Any = None) -> int:
         out, ok = run_pick_tool(args | {"object_height": a.object_height}, bridge, a.bridge,
                                 z_table=a.z_table, table_path=a.table)  # fmt: skip
     else:
-        out, ok = run_place_tool(args, bridge, a.bridge)
+        out, ok = run_place_tool(args | {"surface_height": a.surface_height}, bridge, a.bridge)
     print(out)
     return 0 if ok else 1
 

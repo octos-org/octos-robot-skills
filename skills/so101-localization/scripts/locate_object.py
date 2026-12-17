@@ -10,6 +10,11 @@ The blob of a box seen from above is its top face plus the sides the camera sees
 centroid is unprojected at half the object's height (``--object-height``, default 0.03 m
 for a 3 cm cube). This is a baseline, to be checked against ground truth.
 
+With ``--ask "<description>"`` (e.g. "the plate") a vision model finds the named object's
+pixel instead of the colour (``vision_locate.py``): the same calibration, the same
+``--include`` / ``--exclude`` areas (an answer outside them counts as not found) and the
+same camera check. The answer is the object's centre as seen, unprojected at half its height.
+
 Exit status: 0 when exactly one object is found, 1 when none or several (all reported).
 Reads the camera only; the arm does not move.
 """
@@ -25,6 +30,7 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "so101-calibration" / "scripts"))
+sys.path.insert(0, str(HERE))  # vision_locate beside it, also when imported as a module
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
@@ -108,6 +114,45 @@ def locate(
     return blobs
 
 
+def locate_named(
+    frame: np.ndarray,
+    cal: Any,
+    answer: dict[str, Any],
+    z_m: float,
+    exclude: list[np.ndarray] | None = None,
+    include: list[np.ndarray] | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """The named object from a vision answer (``{"found", "u", "v"}``) as a one-item list,
+    or ([], why) when it is not found, off the image, outside every include area, or inside
+    an exclude area (e.g. on the folded arm)."""
+    h, w = frame.shape[:2]
+    if cal.image_size and (w, h) != tuple(cal.image_size):
+        cw, ch = cal.image_size
+        raise SystemExit(f"the image is {w}x{h}, the calibration is for {cw}x{ch}")
+    if not answer.get("found"):
+        return [], "the model did not find it"
+    u, v = answer.get("u"), answer.get("v")
+    if not all(isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c)
+               for c in (u, v)):  # fmt: skip
+        return [], f"the model gave no usable pixel ({u}, {v})"
+    if not (0 <= u < w and 0 <= v < h):
+        return [], f"pixel ({u:.0f}, {v:.0f}) is off the {w}x{h} image"
+
+    def inside(poly: np.ndarray) -> bool:
+        return cv2.pointPolygonTest(poly.reshape(-1, 1, 2), (float(u), float(v)), False) >= 0
+
+    if include and not any(inside(poly) for poly in include):
+        return [], f"pixel ({u:.0f}, {v:.0f}) is outside the search area"
+    if any(inside(poly) for poly in exclude or []):
+        return [], f"pixel ({u:.0f}, {v:.0f}) is in an excluded area (e.g. the folded arm)"
+    try:
+        x, y = cal.xy(float(u), float(v), z_m)
+    except ValueError as e:  # the pixel's ray does not reach that plane (behind or parallel)
+        return [], f"pixel ({u:.0f}, {v:.0f}) could not be unprojected: {e}"
+    blob = {"uv_px": [round(float(u), 2), round(float(v), 2)], "xy_m": [round(x, 5), round(y, 5)]}
+    return [blob], None
+
+
 def annotate(
     frame: np.ndarray,
     blobs: list[dict[str, Any]],
@@ -120,10 +165,10 @@ def annotate(
     for poly in exclude:
         cv2.polylines(out, [poly], True, (128, 128, 128), 2)
     for i, b in enumerate(blobs):
-        x0, y0, bw, bh = b["bbox_px"]
         colour = (0, 200, 0) if len(blobs) == 1 else (0, 0, 255)
-        cv2.rectangle(out, (x0, y0), (x0 + bw, y0 + bh), colour, 2)
         u, v = (round(c) for c in b["uv_px"])
+        x0, y0, bw, bh = b.get("bbox_px") or (u - 20, v - 20, 40, 40)  # a named answer: a point
+        cv2.rectangle(out, (x0, y0), (x0 + bw, y0 + bh), colour, 2)
         cv2.drawMarker(out, (u, v), colour, cv2.MARKER_CROSS, 16, 2)
         x, y = b["xy_m"]
         cv2.putText(out, f"#{i + 1} ({x * 1000:.0f}, {y * 1000:.0f}) mm", (x0, max(15, y0 - 6)),
@@ -148,6 +193,12 @@ def main(argv: list[str] | None = None) -> int:
         "--hsv", type=int, nargs=6, action="append", metavar=("H0", "S0", "V0", "H1", "S1", "V1"),
         help="an HSV range (repeatable)",
     )  # fmt: skip
+    colour.add_argument("--ask", metavar="DESCRIPTION",
+                        help='find the object named, e.g. "the plate", with a vision model')
+    p.add_argument("--vision-model", default=None,
+                   help="model for --ask (default: Claude Opus 5.5)")
+    p.add_argument("--key-file", default=None,
+                   help="file holding the API key for --ask (default: the SDK's own lookup)")
     p.add_argument(
         "--object-height", type=float, default=0.03, help="object height (m); unprojected at half"
     )
@@ -169,9 +220,17 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     height = args.object_height
-    if not (math.isfinite(height) and 0.0 <= height <= MAX_OBJECT_HEIGHT_M):
-        raise SystemExit(f"--object-height must be 0..{MAX_OBJECT_HEIGHT_M} m, got {height}")
-    if args.color:
+    if not (math.isfinite(height) and 0.0 < height <= MAX_OBJECT_HEIGHT_M):
+        raise SystemExit(f"--object-height must be above 0 and at most {MAX_OBJECT_HEIGHT_M} m "
+                         f"(as object_position takes it), got {height}")
+    ranges: Any = None
+    if args.ask is not None:
+        from vision_locate import description_problem
+
+        problem = description_problem(args.ask)
+        if problem:
+            raise SystemExit(f"--ask: {problem}")
+    elif args.color:
         presets = json.loads(COLORS.read_text())
         if args.color not in presets or args.color.startswith("_"):
             names = sorted(k for k in presets if not k.startswith("_"))
@@ -206,7 +265,24 @@ def main(argv: list[str] | None = None) -> int:
         frame = grab_frame(args.device, tuple(args.size), args.ctrl, warmup=5)
 
     z_m = z_table + height / 2
-    blobs = locate(frame, cal, ranges, z_m, args.min_area, exclude, include)
+    why = None
+    if args.ask is not None:
+        import vision_locate as vl
+
+        ok, png = cv2.imencode(".png", frame)
+        if not ok:
+            raise SystemExit("cannot encode the frame as PNG")
+        h, w = frame.shape[:2]
+        try:
+            answer, latency = vl.ask_claude(png.tobytes(), args.ask, w, h,
+                                            model=args.vision_model or vl.DEFAULT_MODEL,
+                                            key_file=args.key_file)  # fmt: skip
+        except vl.VisionError as e:
+            answer, latency, why = {"found": False}, None, f"vision model: {e}"
+        blobs, reason = locate_named(frame, cal, answer, z_m, exclude, include)
+        why = why or reason
+    else:
+        blobs = locate(frame, cal, ranges, z_m, args.min_area, exclude, include)
     status = (
         "ok" if len(blobs) == 1 else ("none" if not blobs else f"ambiguous: {len(blobs)} objects")
     )
@@ -215,11 +291,15 @@ def main(argv: list[str] | None = None) -> int:
         "count": len(blobs),
         "objects": blobs,
         "z_m": round(z_m, 5),
-        "color": args.color or ranges,
+        "color": None if args.ask is not None else (args.color or ranges),
         "calibration": str(args.calibration),
         "image": str(args.image) if args.image else args.device,
         "camera_verified": bool(args.device),
     }
+    if args.ask is not None:
+        result |= {"asked": args.ask, "vision_model": args.vision_model or vl.DEFAULT_MODEL,
+                   "latency_s": None if latency is None else round(latency, 2),
+                   "why": why}  # fmt: skip
     write_json_atomic(args.out_json, result)
     if args.out_image:
         img = annotate(frame, blobs, exclude, include)
@@ -228,6 +308,9 @@ def main(argv: list[str] | None = None) -> int:
         x, y = blobs[0]["xy_m"]
         print(f"object at ({x:.4f}, {y:.4f}) m  [pixel {blobs[0]['uv_px']}] -> {args.out_json}")
         return 0
+    if args.ask is not None:
+        print(f"NOT FOUND: {args.ask}: {why} -> {args.out_json}")
+        return 1
     print(f"{status.upper()}: {len(blobs)} blobs of that colour -> {args.out_json}")
     return 1
 

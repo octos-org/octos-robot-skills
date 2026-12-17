@@ -1,7 +1,9 @@
 """Where the object is, from the calibrated overhead camera (shared by robot skills).
 
 `camera_object_position()` runs this skill's `locate_object.py` with the settings in the
-JSON config named by SO101_OBJECT_CAMERA. A live reading answers like a simulation
+JSON config named by SO101_OBJECT_CAMERA; `camera_object_position(name="the plate")` finds a
+named object with a vision model instead of the colour (the config's optional ``vision``:
+``{"model": ..., "key_file": ...}``). A live reading answers like a simulation
 source does: ("x=0.185, y=-0.025", True), metres in the robot base frame. A saved frame
 answers ("REPLAY of <image> ...: x=..., y=...", True); a failure ("ERROR: ...", False).
 Robot skills' `main` (skills/so101, skills/so-arm101) call it for get_object_position.
@@ -17,6 +19,7 @@ import tempfile
 from pathlib import Path
 
 LOCATOR_TIMEOUT_S = 60
+MAX_OBJECT_HEIGHT_M = 0.2
 
 
 def _number(v):
@@ -61,6 +64,12 @@ def camera_config_problem(cfg):
     for key in ("object_height", "min_area", "z_table"):
         if cfg.get(key) is not None and not _number(cfg[key]):
             return f"{key} must be a finite number"
+    vision = cfg.get("vision")
+    if vision is not None and not (
+        isinstance(vision, dict) and set(vision) <= {"model", "key_file"}
+        and all(isinstance(v, str) and v for v in vision.values())
+    ):  # fmt: skip
+        return 'vision must be {"model": "...", "key_file": "..."} (both optional strings)'
     return None
 
 
@@ -87,8 +96,12 @@ def _captured(image):
     return dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(timespec="seconds")
 
 
-def camera_object_position():
+def camera_object_position(name=None, object_height=None):
     """(output, success) for get_object_position from the calibrated overhead camera.
+
+    ``name`` (e.g. "the plate") asks a vision model for that object instead of segmenting
+    the config's colour; ``object_height`` (m) overrides the config's (the answer is
+    unprojected at half of it).
 
     Runs so101-localization's locate_object.py with the settings in SO101_OBJECT_CAMERA.
     A live lookup (``device``) answers in the simulation source's format ("x=0.185,
@@ -112,6 +125,17 @@ def camera_object_position():
     problem = camera_config_problem(cfg)
     if problem:
         return f"ERROR: {path}: {problem}", False
+    if name is not None:
+        from vision_locate import description_problem
+
+        problem = description_problem(name)
+        if problem:
+            return f"ERROR: {problem}", False
+    if object_height is not None and not (
+        _number(object_height) and 0 < object_height <= MAX_OBJECT_HEIGHT_M
+    ):
+        return (f"ERROR: object_height must be 0..{MAX_OBJECT_HEIGHT_M} m, got "
+                f"{object_height}"), False  # fmt: skip
     locator = str(Path(__file__).resolve().parent / "locate_object.py")
     argv = [sys.executable, locator, "--calibration", cfg["calibration"]]
     argv += ["--device", cfg["device"]] if cfg.get("device") else ["--image", cfg["image"]]
@@ -119,14 +143,21 @@ def camera_object_position():
         argv += ["--ctrl", ctrl]
     if cfg.get("size"):
         argv += ["--size", *map(str, cfg["size"])]
-    if cfg.get("color"):
-        argv += ["--color", cfg["color"]]
-    for rng in cfg.get("hsv") or []:  # each [h0, s0, v0, h1, s1, v1]
-        argv += ["--hsv", *(str(int(v)) for v in rng)]
-    for key, option in (("object_height", "--object-height"), ("min_area", "--min-area"),
-                        ("z_table", "--z-table")):  # fmt: skip
-        if cfg.get(key) is not None:
-            argv += [option, str(cfg[key])]
+    if name is not None:
+        vision = cfg.get("vision") or {}
+        argv += [f"--ask={name}"]  # one token, so a name starting with "-" is not an option
+        argv += ["--vision-model", vision["model"]] if vision.get("model") else []
+        argv += ["--key-file", vision["key_file"]] if vision.get("key_file") else []
+    else:
+        if cfg.get("color"):
+            argv += ["--color", cfg["color"]]
+        for rng in cfg.get("hsv") or []:  # each [h0, s0, v0, h1, s1, v1]
+            argv += ["--hsv", *(str(int(v)) for v in rng)]
+    height = object_height if object_height is not None else cfg.get("object_height")
+    for value, option in ((height, "--object-height"), (cfg.get("min_area"), "--min-area"),
+                          (cfg.get("z_table"), "--z-table")):  # fmt: skip
+        if value is not None:
+            argv += [option, str(value)]
     for poly in cfg.get("include") or []:
         argv += ["--include", poly]
     for poly in cfg.get("exclude") or []:
@@ -144,6 +175,8 @@ def camera_object_position():
             result = None
     why = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or ["no output"]
     count = result.get("count") if isinstance(result, dict) else None
+    if name is not None and proc.returncode != 0 and count == 0:
+        return f"ERROR: {name} not found: {result.get('why') or 'no answer'}", False
     if proc.returncode != 0 and count == 0 and result.get("status") == "none":
         return "ERROR: no object of that colour in the camera image", False
     if proc.returncode != 0 and isinstance(count, int) and count > 1:

@@ -169,8 +169,8 @@ def pick(node, env, go=False, at=OBJECT, **extra):
                             table_path=env["table_path"])  # fmt: skip
 
 
-def place(node, go=False, at=PLACE):
-    return pp.run_place_tool({"x": at[0], "y": at[1], "go": go}, node, "http://fake")
+def place(node, go=False, at=PLACE, **extra):
+    return pp.run_place_tool({"x": at[0], "y": at[1], "go": go} | extra, node, "http://fake")
 
 
 def _moved(node):
@@ -761,6 +761,55 @@ def test_the_fixed_jaw_clears_the_object_however_it_is_turned(turn_deg):
     assert pp.GRASP_ACROSS_TOL_M < pp.FIXED_JAW_CLEAR_M
 
 
+# ---------------------------------------------------------------- onto a raised surface (a plate)
+
+
+def _place_legs(node, start):
+    return [a["joints"] for v, a in node.calls[start:] if v == f"{NS}.move_to_joint_state"]
+
+
+def test_a_place_onto_a_plate_lets_go_above_its_floor_and_opens_only_partly(env):
+    node = _picked(env)
+    n = len(node.calls)
+    assert place(node, surface_height=0.02)[1]
+    out, ok = place(node, go=True, surface_height=0.02)
+    assert ok, out
+    legs = _place_legs(node, n)
+    release = next(j for j in legs if j["gripper"] > pp.CLOSE_PCT)
+    tip_z = kin.tip_xyz(release)[2]
+    assert tip_z == pytest.approx(pp.GRASP_LOW_M + 0.02 + pp.PLACE_DROP_M, abs=0.002)
+    assert release["gripper"] == pp.RELEASE_PCT < pp.OPEN_PCT
+    carry = max(kin.tip_xyz(j)[2] for j in legs[:legs.index(release)])
+    assert carry >= tip_z + pp.CARRY_CLEAR_M - 0.002  # carried high enough to clear a rim
+    assert not node.torque
+
+
+def test_a_table_place_still_opens_only_to_the_release(env):
+    node = _picked(env)
+    n = len(node.calls)
+    assert place(node)[1]
+    assert place(node, go=True)[1]
+    release = next(j for j in _place_legs(node, n) if j["gripper"] > pp.CLOSE_PCT)
+    assert release["gripper"] == pp.RELEASE_PCT
+    assert kin.tip_xyz(release)[2] == pytest.approx(pp.GRASP_LOW_M + pp.PLACE_DROP_M, abs=0.002)
+
+
+@pytest.mark.parametrize("bad", [-0.01, pp.MAX_SURFACE_M + 0.001, float("nan"), "high"])
+def test_a_surface_out_of_range_is_refused_before_moving(env, bad):
+    node = _picked(env)
+    n = len(node.calls)
+    out, ok = place(node, surface_height=bad)
+    assert not ok and "surface_height" in out
+    assert not [v for v, _ in node.calls[n:] if "move" in v]
+
+
+def test_a_place_go_is_bound_to_the_dry_runs_surface(env):
+    node = _picked(env)
+    assert place(node)[1]  # dry run onto the table
+    out, ok = place(node, go=True, surface_height=0.02)
+    assert not ok and "dry run" in out
+
+
 # ---------------------------------------------------------------- review fixes (#27)
 
 
@@ -845,3 +894,14 @@ def test_both_sides_refused_reports_the_first_refusal(env, monkeypatch):
     monkeypatch.setattr(pp, "_checked", refuse)
     out, ok = pick(ObjectBridge(), env)
     assert not ok and "route refused before moving" in out
+
+
+@pytest.mark.parametrize("bad", ["high", None, True, float("nan"), -0.01, pp.MAX_SURFACE_M + 0.001])
+def test_a_bad_surface_on_a_go_keeps_the_dry_run_and_takes_no_lease(env, bad):
+    node = _picked(env)
+    assert place(node)[1]
+    n = len(node.calls)
+    out, ok = place(node, go=True, surface_height=bad)
+    assert not ok and "surface_height" in out, out
+    assert node.calls[n:] == [] and pa.dry_run_file("place_at").exists()
+    assert place(node, go=True)[1]
