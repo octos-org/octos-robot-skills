@@ -255,7 +255,23 @@ Served by octos, and over the bridge's `/mcp` when `OCTOS_SKILL_DIR` points here
     3 cm, e.g. a plate's floor), opens to 40 % (a fully open moving jaw swings wide
     enough to catch a plate's rim), rises straight up, and goes back to rest with torque
     off. "Put the cube into the plate": `get_object_position(name="the plate")`, then
-    `place_at` at that (x, y) with the plate's floor height.
+    `place_at` at that (x, y) with the plate's floor height and `onto="the plate"`.
+  - **The place target is checked clear first:** with a camera (`SO101_OBJECT_CAMERA`),
+    before the dry run and again before the go, the vision model is shown the frame with a
+    circle around the target and asked whether it is table (flat marks such as stickers do
+    not count), 4 cm round for room for the jaws, or, with `onto`, inside that object clear
+    of its rim, 2.7 cm round (the cube's footprint; an 11 cm plate's floor is about as wide
+    as the table circle), apart from the arm and what it holds. Anything
+    else (blocked, no usable answer, an unverified camera) refuses before moving and says
+    what is in the way. On the real arm a target on the rim of a plate left on the table
+    had the cube set down on the rim. `check_clear: false` skips the check; without a
+    camera there is nothing to check; either way the answer says so. The circle must be
+    wholly in the camera's view and in the search area, with its middle not in an excluded
+    area, or it is not clear. A go must repeat its dry run's `check_clear` and `onto`
+    (they are bound with the rest). Arguments and the held object are checked before the
+    camera frame is taken. The check lives in `pick_place.run_place_tool`, so
+    `pick_place.py place_at` on the command line runs it too (`--onto`,
+    `--no-check-clear`).
   - **The same guards as `point_at`:**
     - each tool is a dry run unless `go`;
     - a `go` needs a dry run of exactly that motion on the same robot (`robot_id`) from

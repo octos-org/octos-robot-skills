@@ -52,13 +52,15 @@
     {
       "name": "place_at",
       "safety_tier": "safe_motion",
-      "description": "Put the object held since pick_at down at (x, y): over to it, down until the object rests on the table (or on a surface surface_height above it, e.g. inside a plate found with get_object_position), open, up, and back to rest with torque off. Only from the pose pick_at left the arm in, on the same robot, still holding. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same place passed in the last 10 minutes (one dry run allows one go).",
+      "description": "Put the object held since pick_at down at (x, y), after the camera checks that the place is clear (bare table, or inside onto): over to it, down until the object rests on the table (or on a surface surface_height above it, e.g. inside a plate found with get_object_position), open, up, and back to rest with torque off. Only from the pose pick_at left the arm in, on the same robot, still holding. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same place passed in the last 10 minutes (one dry run allows one go).",
       "input_schema": {
         "type": "object",
         "properties": {
           "x": { "type": "number", "description": "place x in meters (robot base frame)" },
           "y": { "type": "number", "description": "place y in meters" },
           "surface_height": { "type": "number", "description": "height of what the object is set down on, above the table, in meters (default 0, at most 0.03), e.g. a plate's floor" },
+          "onto": { "type": "string", "description": "what the object is set down inside, e.g. 'the red plate' (checked with the camera that the place is inside it, clear of its rim)" },
+          "check_clear": { "type": "boolean", "description": "check with the camera that the place is clear before moving (default true)" },
           "go": { "type": "boolean", "description": "true to move the arm; false (default) for a dry run" }
         },
         "required": ["x", "y"]

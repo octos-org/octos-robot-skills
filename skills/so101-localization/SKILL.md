@@ -80,6 +80,12 @@ python3 scripts/locate_object.py \
   centre pixel; `--vision-model` and `--key-file` (a file holding only the key; else the
   SDK's own lookup) are optional. An answer that is not found, off the image, outside the
   `--include` areas or inside an `--exclude` area is "none" with a `why`, never a guess.
+- **Is a place target clear?** `--clear-at X Y` (metres; at `--surface-height`, with
+  `--clear-radius`, default 4 cm) draws the target as a circle on the frame and asks the
+  vision model whether it is bare table, or with `--onto "the red plate"` inside that
+  object clear of its rim, ignoring the arm and what it holds. Exit 0 only when clear;
+  the JSON says what is in the way. `object_position.camera_place_clear` runs it for the
+  so-arm101 `place_at`.
 - **Height:** `--object-height` is the object's height in metres. The blob is the
   top face plus the sides the camera sees, so its centroid is unprojected at half
   that height above the calibration's table height.

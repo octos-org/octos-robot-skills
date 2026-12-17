@@ -272,6 +272,108 @@ def test_a_bad_vision_config_is_refused(tmp_path, vision):
     assert r["success"] is False and "vision" in r["output"]
 
 
+# ---------------------------------------------------------------- is the place target clear?
+
+
+def test_ask_clear_asks_about_the_circle_and_returns_the_answer():
+    client, messages = _client('{"clear": false, "what": "the rim of a red plate"}')
+    answer, _ = vl.ask_clear(b"png", 1280, 720, 600.4, 420.6, 30.2, client=client)
+    assert answer == {"clear": False, "what": "the rim of a red plate"}
+    (call,) = messages.calls
+    text = call["messages"][0]["content"][1]["text"]
+    assert "u=600, v=421" in text and "radius 30" in text and "rest on the table" in text
+    assert "Flat marks" in text  # stickers and pen marks on the table are not in the way
+    assert call["output_config"]["format"]["schema"] == vl.CLEAR_SCHEMA
+    assert call["fallbacks"] == "default"
+
+
+def test_ask_clear_onto_asks_for_inside_it():
+    client, messages = _client('{"clear": true, "what": ""}')
+    vl.ask_clear(b"png", 1280, 720, 600, 420, 30, onto="the red plate", client=client)
+    text = messages.calls[0]["messages"][0]["content"][1]["text"]
+    assert "inside the red plate" in text and "rim" in text and "rest on the table" not in text
+
+
+@pytest.mark.parametrize(("text", "stop"), [(None, "refusal"), ('{"what": "x"}', "end_turn")])
+def test_ask_clear_never_guesses(text, stop):
+    client, _ = _client(text, stop)
+    with pytest.raises(vl.VisionError):
+        vl.ask_clear(b"png", 1280, 720, 600, 420, 30, client=client)
+
+
+@pytest.mark.parametrize("xy", [CUBE, FAR, (0.16, -0.08)])
+def test_pixel_of_inverts_the_calibration(calibration, xy):  # noqa: F811
+    cal = loc.load_object_calibration(calibration)
+    u, v = loc.pixel_of(cal, *xy, 0.006)
+    assert cal.xy(u, v, 0.006) == pytest.approx(xy, abs=1e-4)
+    assert (u, v) == pytest.approx(_pixel(*xy, z=0.006), abs=3.0)  # the fit, not the truth
+
+
+@pytest.fixture
+def clear_answer(monkeypatch):
+    state = SimpleNamespace(reply={"clear": True, "what": ""}, asked=[])
+
+    def ask_clear(png, w, h, u, v, r, **kw):
+        state.asked.append((u, v, r, kw))
+        if isinstance(state.reply, Exception):
+            raise state.reply
+        return state.reply, 0.01
+
+    monkeypatch.setattr(vl, "ask_clear", ask_clear)
+    return state
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "clear", "what"),
+    [
+        ({"clear": True, "what": ""}, 0, True, ""),
+        ({"clear": False, "what": "the rim of a red plate"}, 1, False, "the rim of a red plate"),
+        (vl.VisionError("declined"), 1, False, "no usable answer from the vision model"),
+    ],
+)
+def test_the_locator_checks_a_place_target(calibration, tmp_path, clear_answer, reply, code,  # noqa: F811
+                                           clear, what):  # fmt: skip
+    image = _scene(tmp_path, [(*CUBE, RED)])
+    clear_answer.reply = reply
+    got, r = _locate(calibration, image, tmp_path, "--clear-at", "0.24", "0.05",
+                     "--surface-height", "0.006", "--onto", "the red plate")  # fmt: skip
+    assert got == code and r["clear"] is clear and what in r["what"]
+    (u, v, radius, kw) = clear_answer.asked[0]
+    assert (u, v) == pytest.approx(_pixel(0.24, 0.05, z=0.006), abs=3.0)
+    assert 30 < radius < 90 and kw["onto"] == "the red plate"
+
+
+def _clear_stub(tmp_path, result, code):
+    """A localization folder whose locate_object.py answers a clear check with ``result``."""
+    d = tmp_path / "clearstub"
+    d.mkdir()
+    for f in ("object_position.py", "vision_locate.py"):
+        shutil.copy(SCRIPTS / f, d / f)
+    (d / "locate_object.py").write_text(
+        "import json, sys\n"
+        "out = sys.argv[sys.argv.index('--out-json') + 1]\n"
+        f"open(out, 'w').write(json.dumps({result!r}))\n"
+        f"open({str(tmp_path / 'argv.json')!r}, 'w').write(json.dumps(sys.argv))\n"
+        f"sys.exit({code})\n"
+    )
+    cfg = tmp_path / "live.json"
+    cfg.write_text(json.dumps({"calibration": "cal.json", "device": "/dev/video-overhead",
+                               "color": "black"}))  # fmt: skip
+    return {"SO101_LOCALIZATION_DIR": str(d), "SO101_OBJECT_CAMERA": str(cfg)}
+
+
+def test_the_circle_is_drawn_at_the_surface_height(calibration, tmp_path, clear_answer):  # noqa: F811
+    """On a 3 cm surface far from below the camera the target is seen pixels away from where
+    the same (x, y) is on the table."""
+    image = _scene(tmp_path, [(*CUBE, RED)])
+    _locate(calibration, image, tmp_path, "--clear-at", str(FAR[0]), str(FAR[1]),
+            "--surface-height", "0.03")  # fmt: skip
+    u, v, _, _ = clear_answer.asked[0]
+    assert (u, v) == pytest.approx(_pixel(*FAR, z=0.03), abs=3.0)
+    table = _pixel(*FAR, z=0.0)
+    assert abs(u - table[0]) + abs(v - table[1]) > 8
+
+
 # ---------------------------------------------------------------- review fixes (#28)
 
 

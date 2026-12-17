@@ -545,6 +545,73 @@ def run_pick_tool(
             f"(gripper {carry.get('gripper', 0):.0f}%), powered; place it with place_at"), True
 
 
+# The circle the camera check asks about: on the table, room for the cube and the jaws; inside
+# something (a plate), the cube's own footprint (its 21 mm half-diagonal plus a few mm), since
+# an 11 cm plate's floor is about as wide as the table circle and the check refused it.
+TABLE_CLEAR_M = 0.04
+ONTO_CLEAR_M = 0.027
+LOCALIZATION_DIR_ENV = "SO101_LOCALIZATION_DIR"
+MAX_ONTO_CHARS = 200
+
+
+def _localization_scripts() -> str | None:
+    """Put so101-localization's scripts on sys.path (``SO101_LOCALIZATION_DIR``, else the
+    skill beside this one); an error message if they are not there."""
+    d = Path(os.environ.get(LOCALIZATION_DIR_ENV)
+             or Path(__file__).resolve().parents[2] / "so101-localization" / "scripts")  # fmt: skip
+    if not (d / "object_position.py").is_file():
+        return (f"the so101-localization scripts are not at {d}; set {LOCALIZATION_DIR_ENV} to "
+                "that skill's scripts directory")  # fmt: skip
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+    return None
+
+
+def place_clear(args: dict[str, Any], surface: float) -> tuple[str | None, str]:
+    """(refusal, "") when the place target is not clear, or (None, note) when the place may go
+    on. With a camera (SO101_OBJECT_CAMERA) the vision model must see the circle around the
+    target as bare table, or inside ``onto`` (e.g. "the red plate"), before the dry run and
+    again before the go: on the real arm a cube was set down on the rim of a plate left on
+    the table. ``check_clear`` false skips it, and says so; without a camera there is
+    nothing to check (also said). The arguments are checked already (place_problem)."""
+    if not args.get("check_clear", True):
+        return None, " (place target not checked: check_clear false)"
+    if not os.environ.get("SO101_OBJECT_CAMERA"):
+        return None, " (place target not checked: no camera configured)"
+    problem = _localization_scripts()
+    if problem:
+        return f"ERROR: refused before moving: {problem}", ""
+    from object_position import camera_place_clear
+
+    onto = args.get("onto")
+    said, clear = camera_place_clear(float(args["x"]), float(args["y"]), surface_height=surface,
+                                     onto=onto, radius=ONTO_CLEAR_M if onto else TABLE_CLEAR_M)
+    if not clear:
+        return (f"ERROR: refused before moving: the place target is not clear ({said}); "
+                "clear it, choose another place, or pass check_clear false if it is wrong"), ""
+    return None, " (place target checked: clear)"
+
+
+def place_problem(args: dict[str, Any]) -> str | None:
+    """place_at's arguments other than the held object (an error message, or None): checked
+    before anything else, so a bad one costs no camera frame, no dry run and no lease."""
+    problem = _args_problem(args)
+    if problem:
+        return problem
+    check = args.get("check_clear", True)
+    if not isinstance(check, bool):
+        return f"ERROR: check_clear must be true or false, got {check!r}"
+    onto = args.get("onto")
+    if onto is not None and not (isinstance(onto, str) and onto.strip()
+                                 and len(onto) <= MAX_ONTO_CHARS):  # fmt: skip
+        return f"ERROR: onto must be a description up to {MAX_ONTO_CHARS} characters, got {onto!r}"
+    surface = args.get("surface_height", 0.0)
+    if not (_finite(surface) and 0.0 <= surface <= MAX_SURFACE_M):
+        return (f"ERROR: refused before moving: surface_height must be 0..{MAX_SURFACE_M} m, "
+                f"got {surface!r}; nothing was done")  # fmt: skip
+    return None
+
+
 def _holding_record_problem(holding: dict[str, Any]) -> str | None:
     """What is wrong with a holding record's fields, or None."""
     if not _finite(holding.get("time")):
@@ -558,8 +625,10 @@ def _holding_record_problem(holding: dict[str, Any]) -> str | None:
 
 
 def run_place_tool(args: dict[str, Any], bridge: Any, bridge_id: str) -> tuple[str, bool]:
-    """place_at: a dry run, or (``args["go"]``) a go bound to one: (message, success)."""
-    problem = _args_problem(args)
+    """place_at: a dry run, or (``args["go"]``) a go bound to one: (message, success). The
+    skill's tool and the command line both come here: argument checks, then the held object,
+    then the camera's clear check (place_clear), then the dry run or the go bound to one."""
+    problem = place_problem(args)
     if problem:
         return problem, False
     try:
@@ -575,11 +644,10 @@ def run_place_tool(args: dict[str, Any], bridge: Any, bridge_id: str) -> tuple[s
     if not 0 <= time.time() - holding["time"] <= HOLDING_VALID_S:
         return (f"ERROR: the pick is older than {HOLDING_VALID_S / 60:.0f} minutes; check the "
                 "arm, put the object down by hand if needed, and pick again"), False  # fmt: skip
-    surface = args.get("surface_height", 0.0)
-    if not (_finite(surface) and 0.0 <= surface <= MAX_SURFACE_M):
-        return (f"ERROR: refused before moving: surface_height must be 0..{MAX_SURFACE_M} m, "
-                f"got {surface!r}; nothing was done"), False  # fmt: skip
-    surface = float(surface)
+    surface = float(args.get("surface_height", 0.0))
+    refusal, note = place_clear(args, surface)
+    if refusal:
+        return refusal, False
     go = args.get("go", False)
     rec = pa.claim_dry_run("place_at") if go else None
     try:
@@ -590,6 +658,8 @@ def run_place_tool(args: dict[str, Any], bridge: Any, bridge_id: str) -> tuple[s
                 raise RouteAbort("the pick was made on another robot, bridge or arm setup")
             setup = {"robot": robot, "motion": {"x": float(args["x"]), "y": float(args["y"]),
                                                 "surface_height": surface,
+                                                "check_clear": args.get("check_clear", True),
+                                                "onto": args.get("onto"),
                                                 "picked_at": holding["time"]}}  # fmt: skip
             plan = plan_place_at(s, holding, x=float(args["x"]), y=float(args["y"]),
                                  seed=_dry_run_start(rec), surface_height=surface,
@@ -602,13 +672,13 @@ def run_place_tool(args: dict[str, Any], bridge: Any, bridge_id: str) -> tuple[s
                 return (f"DRY RUN (nothing moved): would place the object at "
                         f"({plan.target[0]:.3f}, {plan.target[1]:+.3f}) m{on}, open to "
                         f"{RELEASE_PCT:.0f} %, and go back to rest. "
-                        f"Route: {'; '.join(describe(plan))}"), True  # fmt: skip
+                        f"Route: {'; '.join(describe(plan))}{note}"), True  # fmt: skip
             _execute_place(s, plan)
     except RouteAbort as exc:
         return f"ERROR: {exc}", False
     holding_file().unlink(missing_ok=True)
     return (f"placed the object at ({plan.target[0]:.3f}, {plan.target[1]:+.3f}) m; back at "
-            "rest, torque off"), True
+            f"rest, torque off{note}"), True
 
 
 def main(argv: list[str] | None = None, bridge: Any = None) -> int:
@@ -627,6 +697,10 @@ def main(argv: list[str] | None = None, bridge: Any = None) -> int:
     p.add_argument("--object-height", type=float, default=pa.OBJECT_HEIGHT_M)
     p.add_argument("--surface-height", type=float, default=0.0,
                    help="place_at: what the object is set down on, above the table (m)")
+    p.add_argument("--onto", help="place_at: what it is set down inside, e.g. 'the red plate'")
+    p.add_argument("--no-check-clear", action="store_true",
+                   help="place_at: skip the camera's clear check (said in the answer, and bound "
+                        "to the dry run like the rest)")  # fmt: skip
     p.add_argument("--z-table", type=float, default=0.0, help="known table height (m)")
     p.add_argument("--table", type=Path, default=Path("data/stage5/table_height.json"))
     a = p.parse_args(argv)
@@ -636,7 +710,9 @@ def main(argv: list[str] | None = None, bridge: Any = None) -> int:
         out, ok = run_pick_tool(args | {"object_height": a.object_height}, bridge, a.bridge,
                                 z_table=a.z_table, table_path=a.table)  # fmt: skip
     else:
-        out, ok = run_place_tool(args | {"surface_height": a.surface_height}, bridge, a.bridge)
+        out, ok = run_place_tool(args | {"surface_height": a.surface_height, "onto": a.onto,
+                                         "check_clear": not a.no_check_clear},
+                                 bridge, a.bridge)  # fmt: skip
     print(out)
     return 0 if ok else 1
 

@@ -205,3 +205,66 @@ def camera_object_position(name=None, object_height=None):
         f"REPLAY of {image} (a saved frame, captured {_captured(image)}; not a live camera "
         f"reading, do not pick at it): x={x:.3f}, y={y:.3f}"
     ), True
+
+
+def camera_place_clear(x, y, surface_height=0.0, onto=None, radius=0.04):
+    """(output, clear) for a place target: whether the vision model sees the circle of
+    ``radius`` around (x, y) (at ``surface_height``) as bare table, or inside ``onto``,
+    apart from the robot arm and what it holds. Uses SO101_OBJECT_CAMERA like
+    camera_object_position; anything but a clear answer from the live camera is not clear.
+    """
+    path = os.environ.get("SO101_OBJECT_CAMERA")
+    if not path:
+        return "no camera configured (SO101_OBJECT_CAMERA)", False
+    try:
+        cfg = json.loads(Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        return f"cannot read SO101_OBJECT_CAMERA {path}: {exc}", False
+    problem = camera_config_problem(cfg)
+    if problem:
+        return f"{path}: {problem}", False
+    if not cfg.get("device"):
+        return "the camera config names a saved image, not the live camera", False
+    if onto is not None:
+        from vision_locate import description_problem
+
+        problem = description_problem(onto)
+        if problem:
+            return f"onto: {problem}", False
+    locator = str(Path(__file__).resolve().parent / "locate_object.py")
+    vision = cfg.get("vision") or {}
+    argv = [sys.executable, locator, "--calibration", cfg["calibration"],
+            "--device", cfg["device"], "--clear-at", str(x), str(y),
+            "--clear-radius", str(radius), "--surface-height", str(surface_height)]  # fmt: skip
+    for ctrl in cfg.get("ctrl") or []:
+        argv += ["--ctrl", ctrl]
+    if cfg.get("size"):
+        argv += ["--size", *map(str, cfg["size"])]
+    argv += [f"--onto={onto}"] if onto else []  # one token: an "onto" starting with "-"
+    # the same search areas as a lookup: the whole circle must be inside them, and its
+    # middle not in an excluded one (the folded arm), or it is not clear
+    for poly in cfg.get("include") or []:
+        argv += ["--include", poly]
+    for poly in cfg.get("exclude") or []:
+        argv += ["--exclude", poly]
+    argv += ["--vision-model", vision["model"]] if vision.get("model") else []
+    argv += ["--key-file", vision["key_file"]] if vision.get("key_file") else []
+    if cfg.get("z_table") is not None:
+        argv += ["--z-table", str(cfg["z_table"])]
+    with tempfile.TemporaryDirectory() as tmp:
+        found = Path(tmp) / "clear.json"
+        try:
+            proc = subprocess.run([*argv, "--out-json", str(found)], capture_output=True,
+                                  text=True, timeout=LOCATOR_TIMEOUT_S)  # fmt: skip
+        except subprocess.TimeoutExpired:
+            return f"the clear check took longer than {LOCATOR_TIMEOUT_S} s", False
+        try:
+            result = json.loads(found.read_text()) if found.is_file() else None
+        except ValueError:
+            result = None
+    if not isinstance(result, dict) or result.get("camera_verified") is not True:
+        why = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or ["no output"]
+        return f"the clear check failed (exit {proc.returncode}): {why[0]}", False
+    clear = proc.returncode == 0 and result.get("clear") is True
+    what = str(result.get("what") or "")
+    return (("clear" if clear else "not clear") + (f": {what}" if what else "")), clear

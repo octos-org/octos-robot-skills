@@ -15,6 +15,12 @@ pixel instead of the colour (``vision_locate.py``): the same calibration, the sa
 ``--include`` / ``--exclude`` areas (an answer outside them counts as not found) and the
 same camera check. The answer is the object's centre as seen, unprojected at half its height.
 
+With ``--clear-at X Y`` it checks a place target instead: the point (metres, at
+``--surface-height`` above the table) is drawn as a ``--clear-radius`` circle on the frame,
+and the vision model says whether the circle is bare table (or, with ``--onto "the red
+plate"``, inside that object clear of its rim) apart from the robot arm and what it holds.
+Exit 0 when clear, 1 when not or when there is no usable answer.
+
 Exit status: 0 when exactly one object is found, 1 when none or several (all reported).
 Reads the camera only; the arm does not move.
 """
@@ -153,6 +159,29 @@ def locate_named(
     return [blob], None
 
 
+def pixel_of(cal: Any, x: float, y: float, z_m: float) -> tuple[float, float]:
+    """The raw image pixel where table point (x, y) at height z_m is seen: ``cal.xy``
+    inverted by Newton steps (it is smooth, and close to a homography)."""
+    w, h = cal.image_size or (1280, 720)
+    u, v = w / 2, h / 2
+    try:
+        for _ in range(50):
+            px, py = cal.xy(u, v, z_m)
+            du_xy, dv_xy = cal.xy(u + 1, v, z_m), cal.xy(u, v + 1, z_m)
+            jac = np.array([[du_xy[0] - px, dv_xy[0] - px], [du_xy[1] - py, dv_xy[1] - py]])
+            du, dv = np.linalg.solve(jac, np.array([x - px, y - py]))
+            u = min(max(u + du, 0.0), w - 2.0)
+            v = min(max(v + dv, 0.0), h - 2.0)
+            if abs(du) < 1e-3 and abs(dv) < 1e-3:
+                break
+        px, py = cal.xy(u, v, z_m)
+    except (np.linalg.LinAlgError, ValueError) as e:  # a singular step, or off the plane
+        raise SystemExit(f"({x}, {y}) m could not be found in the calibrated image: {e}") from None
+    if math.hypot(px - x, py - y) > 1e-4:
+        raise SystemExit(f"({x}, {y}) m is not in the calibrated image")
+    return u, v
+
+
 def annotate(
     frame: np.ndarray,
     blobs: list[dict[str, Any]],
@@ -193,8 +222,16 @@ def main(argv: list[str] | None = None) -> int:
         "--hsv", type=int, nargs=6, action="append", metavar=("H0", "S0", "V0", "H1", "S1", "V1"),
         help="an HSV range (repeatable)",
     )  # fmt: skip
+    colour.add_argument("--clear-at", type=float, nargs=2, metavar=("X", "Y"),
+                        help="check that this place target (m) is clear, with a vision model")
     colour.add_argument("--ask", metavar="DESCRIPTION",
                         help='find the object named, e.g. "the plate", with a vision model')
+    p.add_argument("--clear-radius", type=float, default=0.04,
+                   help="--clear-at: radius (m) that must be clear around the target")
+    p.add_argument("--surface-height", type=float, default=0.0,
+                   help="--clear-at: height (m) of what the object is set down on")
+    p.add_argument("--onto", default=None,
+                   help="--clear-at: the object it is set down inside, e.g. 'the red plate'")
     p.add_argument("--vision-model", default=None,
                    help="model for --ask (default: Claude Opus 5.5)")
     p.add_argument("--key-file", default=None,
@@ -224,7 +261,18 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"--object-height must be above 0 and at most {MAX_OBJECT_HEIGHT_M} m "
                          f"(as object_position takes it), got {height}")
     ranges: Any = None
-    if args.ask is not None:
+    if args.clear_at is not None:
+        if not (all(math.isfinite(c) for c in args.clear_at)
+                and 0 < args.clear_radius <= 0.1 and 0 <= args.surface_height <= 0.05):  # fmt: skip
+            raise SystemExit("--clear-at needs finite X Y, --clear-radius 0..0.1 m and "
+                             "--surface-height 0..0.05 m")  # fmt: skip
+        if args.onto is not None:
+            from vision_locate import description_problem
+
+            problem = description_problem(args.onto)
+            if problem:
+                raise SystemExit(f"--onto: {problem}")
+    elif args.ask is not None:
         from vision_locate import description_problem
 
         problem = description_problem(args.ask)
@@ -264,6 +312,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         frame = grab_frame(args.device, tuple(args.size), args.ctrl, warmup=5)
 
+    if args.clear_at is not None:
+        return _check_clear(args, frame, cal, z_table, exclude, include)
     z_m = z_table + height / 2
     why = None
     if args.ask is not None:
@@ -313,6 +363,76 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"{status.upper()}: {len(blobs)} blobs of that colour -> {args.out_json}")
     return 1
+
+
+def _circle_unseen(
+    middle: tuple[float, float], edge: list[tuple[float, float]], w: int, h: int,
+    exclude: list[np.ndarray], include: list[np.ndarray],
+) -> str | None:  # fmt: skip
+    """Why the circle cannot be judged from this frame (off the image, outside the search
+    area, or its middle in an excluded area such as the folded arm), or None."""
+
+    def inside(poly: np.ndarray, p: tuple[float, float]) -> bool:
+        return cv2.pointPolygonTest(poly.reshape(-1, 1, 2), (float(p[0]), float(p[1])), False) >= 0
+
+    points = [middle, *edge]
+    if not all(0 <= pu <= w - 1 and 0 <= pv <= h - 1 for pu, pv in points):
+        return "part of the circle is outside the camera's view"
+    if include and not all(any(inside(poly, p) for poly in include) for p in points):
+        return "part of the circle is outside the search area"
+    if any(inside(poly, middle) for poly in exclude):
+        return "the target is in an excluded area (e.g. the folded arm)"
+    return None
+
+
+def _check_clear(args: argparse.Namespace, frame: np.ndarray, cal: Any, z_table: float,
+                 exclude: list[np.ndarray], include: list[np.ndarray]) -> int:  # fmt: skip
+    """--clear-at: is the place target free? Writes the answer; exit 0 only when clear."""
+    import vision_locate as vl
+
+    x, y = args.clear_at
+    z = z_table + args.surface_height
+    rad = args.clear_radius
+    u, v = pixel_of(cal, x, y, z)
+    # the circle's four extreme points: all must be in view (and in the search area), or part
+    # of the circle is unseen and nothing can be said about it
+    sides = ((rad, 0.0), (-rad, 0.0), (0.0, rad), (0.0, -rad))
+    edge = [pixel_of(cal, x + dx, y + dy, z) for dx, dy in sides]
+    r = max(math.hypot(eu - u, ev - v) for eu, ev in edge)
+    shown = frame.copy()
+    cv2.circle(shown, (round(u), round(v)), round(r), (0, 200, 0), 2)
+    ok, png = cv2.imencode(".png", shown)
+    if not ok:
+        raise SystemExit("cannot encode the frame as PNG")
+    h, w = frame.shape[:2]
+    unseen = _circle_unseen((u, v), edge, w, h, exclude, include)
+    latency = None
+    if unseen:
+        clear, what = False, unseen
+    else:
+        try:
+            answer, latency = vl.ask_clear(png.tobytes(), w, h, u, v, r, onto=args.onto,
+                                           model=args.vision_model or vl.DEFAULT_MODEL,
+                                           key_file=args.key_file)  # fmt: skip
+            clear, what = bool(answer["clear"]), str(answer.get("what") or "")
+        except vl.VisionError as e:
+            clear, what = False, f"no usable answer from the vision model: {e}"
+    result = {
+        "status": "clear" if clear else "blocked", "clear": clear, "what": what,
+        "target_m": [x, y], "surface_height_m": args.surface_height, "onto": args.onto,
+        "pixel": [round(u, 1), round(v, 1)], "radius_px": round(r, 1),
+        "vision_model": args.vision_model or vl.DEFAULT_MODEL,
+        "latency_s": None if latency is None else round(latency, 2),
+        "calibration": str(args.calibration),
+        "image": str(args.image) if args.image else args.device,
+        "camera_verified": bool(args.device),
+    }
+    write_json_atomic(args.out_json, result)
+    if args.out_image:
+        write_checked(args.out_image, lambda path: cv2.imwrite(str(path), shown))
+    print(f"{'CLEAR' if clear else 'NOT CLEAR'}: ({x:.3f}, {y:.3f}) m"
+          f"{': ' + what if what else ''} -> {args.out_json}")  # fmt: skip
+    return 0 if clear else 1
 
 
 if __name__ == "__main__":

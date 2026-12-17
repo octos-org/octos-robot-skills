@@ -136,7 +136,9 @@ def pick_at(args, bridge=None):
 
 
 def place_at(args, bridge=None):
-    """so101-calibration's pick_place.run_place_tool (dry run, or a go bound to one)."""
+    """so101-calibration's pick_place.run_place_tool (dry run, or a go bound to one), which
+    also checks the place target with the camera (pick_place.place_clear), as the command
+    line does."""
     pp = _pick_place_module()
     bridge, bridge_id = _bridge(bridge)
     return pp.run_place_tool(args, bridge, bridge_id)
