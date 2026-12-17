@@ -51,11 +51,15 @@ def _opening(joints):
 
 
 class ObjectBridge(FakeBridge):
-    """A node with one object on the table (3 cm tall, as far as the jaws are concerned)."""
+    """A node with one object on the table (3 cm tall, as far as the jaws are concerned;
+    ``width`` across the jaws, 3 cm by default)."""
 
     def __init__(self, at=OBJECT, slips_at=None, sag=None, grasp_below=0.03, freeze_after=None,
-                 **kw):  # fmt: skip
+                 width=pp.OBJECT_WIDTH_M, **kw):  # fmt: skip
         super().__init__(**kw)
+        self.half = width / 2  # the object across the jaws
+        # where the jaws stop on it: 18.9 % on 3 cm, about 0.81 % more per mm (as measured)
+        self.held_pct = HELD_PCT + pp.GRIP_PCT_PER_M * (width - pp.OBJECT_WIDTH_M)
         self.freeze_after = freeze_after  # after this many moves the body stops moving
         self.body_moves = 0
         self.pushed = False
@@ -96,7 +100,7 @@ class ObjectBridge(FakeBridge):
     def _fixed_jaw_on_top(self, joints):
         """The open jaws come down with the fixed jaw (the TCP) over the object."""
         along, across, z = self._offsets(joints)
-        return abs(across) < HALF and abs(along) < 0.03 and z < 0.03
+        return abs(across) < self.half and abs(along) < 0.03 and z < 0.03
 
     def _at_object(self, joints):
         if self.object is None:
@@ -105,14 +109,14 @@ class ObjectBridge(FakeBridge):
             return False
         # between the open jaws: the fixed jaw beside it, the moving jaw past its far side
         along, across, z = self._offsets(joints)
-        return (HALF - 0.002 <= across <= OPEN_SPAN_M - HALF and abs(along) < 0.015
+        return (self.half - 0.002 <= across <= OPEN_SPAN_M - self.half and abs(along) < 0.015
                 and z < self.grasp_below)  # fmt: skip
 
     def _held_at(self, joints):
         """Held against the fixed jaw: its middle half its width toward the moving jaw."""
         tip = kin.tip_xyz(joints)
         xx, xy = self._x_axis(joints)
-        return [tip[0] + HALF * xx, tip[1] + HALF * xy]
+        return [tip[0] + self.half * xx, tip[1] + self.half * xy]
 
     def do_move_to_joint_state(self, arm="arm", joints=None, speed_deg_s=None):
         want = (joints or {}).get("gripper", self.joints["gripper"])
@@ -125,7 +129,7 @@ class ObjectBridge(FakeBridge):
         self.body_moves += 1
         if self.freeze_after is not None and self.body_moves > self.freeze_after:
             self.joints = before | {"gripper": self.joints["gripper"]}  # blocked: it stays
-        if (not self.held and self.object is not None and want >= HELD_PCT
+        if (not self.held and self.object is not None and want >= self.held_pct
                 and ((self._near(self.joints, 0.03, 0.02) and not self._jaws_across(self.joints))
                      or (self._jaws_across(self.joints)
                          and self._fixed_jaw_on_top(self.joints)))):
@@ -138,16 +142,16 @@ class ObjectBridge(FakeBridge):
             self.moves_held += 1
             if self.slips_at is not None and self.moves_held >= self.slips_at:
                 self.held, self.object = False, None  # dropped
-        if not self.held and want < HELD_PCT and self._at_object(self.joints):
+        if not self.held and want < self.held_pct and self._at_object(self.joints):
             self.held = True
-        if self.held and want >= HELD_PCT:  # opened: the object stays where it is
+        if self.held and want >= self.held_pct:  # opened: the object stays where it is
             self.held = False
             self.object = self._held_at(self.joints)
         if self.held:
-            self.joints["gripper"] = HELD_PCT
+            self.joints["gripper"] = self.held_pct
             self.object = self._held_at(self.joints)
-        blocked = self.held and want < HELD_PCT
-        if blocked and HELD_PCT - want > OVERLOAD_PAST_PCT:  # as on the real arm at 0 %
+        blocked = self.held and want < self.held_pct
+        if blocked and self.held_pct - want > OVERLOAD_PAST_PCT:  # as on the real arm at 0 %
             return {"ok": False, "code": "HARDWARE_ERROR", "msg": "servo 6 reported overload",
                     "data": {}}  # fmt: skip
         reply["data"] = {"joints": dict(self.joints), "gripper_blocked": blocked}

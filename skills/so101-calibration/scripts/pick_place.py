@@ -99,6 +99,32 @@ GRASP_TOP_FRACTION = 0.7
 OBJECT_WIDTH_M = 0.03
 FIXED_JAW_CLEAR_M = 0.005
 FIXED_JAW_OFFSET_M = OBJECT_WIDTH_M / 2 * math.sqrt(2) + FIXED_JAW_CLEAR_M
+# Other widths (``object_width``, the object across the jaws). Pinched by hand the jaws read
+# 17.5 % on a 30 mm box, 21.9 % on its 35 mm side and 27.9 % on a 42 mm round box (18.9 % on
+# the 30 mm cube): about 0.81 % per mm. The close goal moves with the width by that slope, so
+# it stays 3.5 to 4.9 % past each of them. Holding the 30 mm box at 20 % with the goal at 14 %
+# (6 % past) tripped the gripper's overload three times in one carry; the 42 mm box at 14 %
+# would be 14 % past. The fixed jaw comes down the object's own half-diagonal plus
+# FIXED_JAW_CLEAR_M from its middle. Widths outside what was measured are refused.
+GRIP_PCT_PER_M = 806.0
+MIN_OBJECT_WIDTH_M = 0.02
+MAX_OBJECT_WIDTH_M = 0.045
+
+
+def close_pct(width: float) -> float:
+    """The gripper's close goal (%) for an object ``width`` (m) across the jaws."""
+    return CLOSE_PCT + GRIP_PCT_PER_M * (width - OBJECT_WIDTH_M)
+
+
+def empty_pct(close: float) -> float:
+    """At or below this reading a gripper closed toward ``close`` holds nothing."""
+    return close + (EMPTY_GRIPPER_PCT - CLOSE_PCT)
+
+
+def jaw_offset(width: float) -> float:
+    """How far the fixed jaw (the TCP) comes down from the middle of an object ``width``
+    across: its half-diagonal plus FIXED_JAW_CLEAR_M."""
+    return FIXED_JAW_OFFSET_M + (width - OBJECT_WIDTH_M) / 2 * math.sqrt(2)
 
 
 def _finite(v: Any) -> bool:
@@ -126,15 +152,17 @@ def holding_file() -> Path:
 
 def _profile(
     pick: Any, limits: dict[str, Any], *, open_pct: float = OPEN_PCT,
-    transfer_z: float = TRANSFER_Z_M,
+    transfer_z: float = TRANSFER_Z_M, grasp_pct: float | None = None,
 ) -> Any:  # fmt: skip
     """The planner profile: ``open_pct`` is how far the gripper opens (the pregrasp for a
-    pick, the release for a place), ``transfer_z`` the TCP height while carrying."""
+    pick, the release for a place), ``transfer_z`` the TCP height while carrying,
+    ``grasp_pct`` the close goal, held while carrying (default CLOSE_PCT)."""
     top = float(limits.get("max_speed_deg_s", 30.0))
     speeds = {stage: min(v, top) for stage, v in pick.Profile().speeds.items()}
     return pick.Profile(
         approach_m=APPROACH_M, staging_z=None, transfer_z=transfer_z, lift_m=LIFT_M,
-        open_pct=open_pct, pregrasp_pct=OPEN_PCT, grasp_pct=CLOSE_PCT, speeds=speeds,
+        open_pct=open_pct, pregrasp_pct=OPEN_PCT,
+        grasp_pct=CLOSE_PCT if grasp_pct is None else grasp_pct, speeds=speeds,
     )  # fmt: skip
 
 
@@ -246,15 +274,20 @@ def _planning_start(live: dict[str, float], seed: Any) -> dict[str, float]:
 
 def plan_pick_at(
     s: Session, *, x: float, y: float, z_table_m: float, table: dict[str, Any] | None,
-    object_height: float = pa.OBJECT_HEIGHT_M, seed: Any = None,
-    limits: dict[str, Any] | None = None,
+    object_height: float = pa.OBJECT_HEIGHT_M, object_width: float = OBJECT_WIDTH_M,
+    seed: Any = None, limits: dict[str, Any] | None = None,
 ) -> Plan:  # fmt: skip
     """Plan the pick and have the node check its first leg, unpowered; RouteAbort on any
-    refusal. ``seed``: a go's dry-run start (see _planning_start). ``limits``: the node's,
-    as the tool already read them for the dry-run record (read here if not given)."""
+    refusal. ``object_width``: the object across the jaws (m), which sets the close goal and
+    where the fixed jaw comes down. ``seed``: a go's dry-run start (see _planning_start).
+    ``limits``: the node's, as the tool already read them for the dry-run record (read here
+    if not given)."""
     if not (_finite(object_height) and 0 < object_height <= MAX_OBJECT_HEIGHT_M):
         raise RouteAbort(f"object_height must be 0..{MAX_OBJECT_HEIGHT_M} m, got "
                          f"{object_height}")  # fmt: skip
+    if not (_finite(object_width) and MIN_OBJECT_WIDTH_M <= object_width <= MAX_OBJECT_WIDTH_M):
+        raise RouteAbort(f"object_width must be {MIN_OBJECT_WIDTH_M}..{MAX_OBJECT_WIDTH_M} m "
+                         f"(the widths the close goal is measured for), got {object_width}")
     problem = _target_problem(x, y) or table_problem(table, z_table_m)
     if problem:
         raise RouteAbort(f"refused before moving: {problem}")
@@ -273,11 +306,12 @@ def plan_pick_at(
     plans, errors = [], []
     for side in (1, -1):
         jx, jy = _jaw_side(target[0], target[1], side)
-        off = FIXED_JAW_OFFSET_M
+        off = jaw_offset(object_width)
         tcp = (target[0] - off * jx, target[1] - off * jy, target[2])
+        profile = _profile(pick, limits, grasp_pct=close_pct(object_width))
         try:
             wps = pick.plan_pick(_grasp(pick, target[0], target[1], tcp[2], side=side, at=tcp),
-                                 origin, _bounds(pick, s), _profile(pick, limits))  # fmt: skip
+                                 origin, _bounds(pick, s), profile)  # fmt: skip
         except pick.PlanError as e:
             errors.append(str(e))
             continue
@@ -314,7 +348,7 @@ def holding_problem(st: dict[str, Any], holding: dict[str, Any]) -> str | None:
     if problem:
         return f"the arm is not where pick_at left it: {problem}"
     gripper = (st.get("joints") or {}).get("gripper")
-    if not _finite(gripper) or gripper <= EMPTY_GRIPPER_PCT:
+    if not _finite(gripper) or gripper <= empty_pct(holding.get("close_pct", CLOSE_PCT)):
         return f"the gripper is closed on nothing ({gripper}%)"
     return None
 
@@ -344,7 +378,8 @@ def plan_place_at(
     gx, gy, gz = holding["grasp"]
     target = (float(x), float(y), gz + surface_height + PLACE_DROP_M)
     profile = _profile(pick, limits, open_pct=RELEASE_PCT,
-                       transfer_z=max(TRANSFER_Z_M, target[2] + CARRY_CLEAR_M))  # fmt: skip
+                       transfer_z=max(TRANSFER_Z_M, target[2] + CARRY_CLEAR_M),
+                       grasp_pct=holding.get("close_pct", CLOSE_PCT))  # fmt: skip
     try:
         origin = _planning_start(start, seed)
 
@@ -362,7 +397,7 @@ def plan_place_at(
         if h < 0.5:
             raise RouteAbort("refused before moving: the jaws do not open across at the "
                              "release")  # fmt: skip
-        half = OBJECT_WIDTH_M / 2
+        half = holding.get("object_width", OBJECT_WIDTH_M) / 2
         tcp = (target[0] - half * ox / h, target[1] - half * oy / h, target[2])
         waypoints = pick.thin(plan(tcp), THIN_STRIDE_DEG)
     except pick.PlanError as e:
@@ -510,6 +545,11 @@ def run_pick_tool(
     if not (_finite(height) and 0 < height <= MAX_OBJECT_HEIGHT_M):
         return (f"ERROR: object_height must be a number of meters, above 0 and at most "
                 f"{MAX_OBJECT_HEIGHT_M}, got {height!r}; nothing was done"), False  # fmt: skip
+    width = args.get("object_width", OBJECT_WIDTH_M)
+    if not (_finite(width) and MIN_OBJECT_WIDTH_M <= width <= MAX_OBJECT_WIDTH_M):
+        return (f"ERROR: object_width must be a number of meters, {MIN_OBJECT_WIDTH_M}.."
+                f"{MAX_OBJECT_WIDTH_M} (the widths the close goal is measured for), got "
+                f"{width!r}; nothing was done"), False  # fmt: skip
     go = args.get("go", False)
     rec = pa.claim_dry_run("pick_at") if go else None
     try:
@@ -518,10 +558,11 @@ def run_pick_tool(
             robot = pa.robot_record(s, bridge_id)
             setup = {"robot": robot, "motion": json.loads(json.dumps({
                 "x": float(args["x"]), "y": float(args["y"]), "object_height": float(height),
+                "object_width": float(width),
                 "z_table_m": z_table, "table": str(table_path.absolute()),
                 "table_sha256": table_sha}))}  # fmt: skip
             plan = plan_pick_at(s, x=float(args["x"]), y=float(args["y"]), z_table_m=z_table,
-                                table=table, object_height=height,
+                                table=table, object_height=height, object_width=width,
                                 seed=_dry_run_start(rec), limits=robot["limits"])  # fmt: skip
             problem = _bound_go("pick_at", go, rec, setup, plan)
             if problem:
@@ -529,7 +570,9 @@ def run_pick_tool(
             if not go:
                 return (f"DRY RUN (nothing moved): would pick the object at "
                         f"({plan.target[0]:.3f}, {plan.target[1]:+.3f}) m, gripping it "
-                        f"{plan.target[2] * 1000:.0f} mm above the base, and hold it; the "
+                        f"{plan.target[2] * 1000:.0f} mm above the base, closing the "
+                        f"gripper to {close_pct(width):.1f} % for {width * 1000:.0f} mm "
+                        f"across, and hold it; the "
                         f"fixed jaw (the tip) comes down beside it at ({plan.tcp[0]:.3f}, "
                         f"{plan.tcp[1]:+.3f}). Route: "
                         f"{'; '.join(describe(plan))}"), True  # fmt: skip
@@ -539,7 +582,8 @@ def run_pick_tool(
     except RouteAbort as exc:
         return f"ERROR: {exc}", False
     holding = {"time": time.time(), "robot": robot, "grasp": list(plan.target),
-               "object_height": float(height), "carry": carry}  # fmt: skip
+               "object_height": float(height), "object_width": float(width),
+               "close_pct": close_pct(width), "carry": carry}  # fmt: skip
     pa._write_json_atomically(holding_file(), holding)
     return (f"picked the object at ({plan.target[0]:.3f}, {plan.target[1]:+.3f}) m: holding it "
             f"(gripper {carry.get('gripper', 0):.0f}%), powered; place it with place_at"), True
@@ -567,13 +611,17 @@ def _localization_scripts() -> str | None:
     return None
 
 
-def place_clear(args: dict[str, Any], surface: float) -> tuple[str | None, str]:
+def place_clear(
+    args: dict[str, Any], surface: float, width: float = OBJECT_WIDTH_M
+) -> tuple[str | None, str]:
     """(refusal, "") when the place target is not clear, or (None, note) when the place may go
     on. With a camera (SO101_OBJECT_CAMERA) the vision model must see the circle around the
     target as bare table, or inside ``onto`` (e.g. "the red plate"), before the dry run and
     again before the go: on the real arm a cube was set down on the rim of a plate left on
     the table. ``check_clear`` false skips it, and says so; without a camera there is
-    nothing to check (also said). The arguments are checked already (place_problem)."""
+    nothing to check (also said). The arguments are checked already (place_problem). A held
+    object wider than the cube (``width``, from pick_at's object_width) widens the circle by
+    how much its half-diagonal exceeds the cube's; a narrower one keeps it."""
     if not args.get("check_clear", True):
         return None, " (place target not checked: check_clear false)"
     if not os.environ.get("SO101_OBJECT_CAMERA"):
@@ -584,8 +632,10 @@ def place_clear(args: dict[str, Any], surface: float) -> tuple[str | None, str]:
     from object_position import camera_place_clear
 
     onto = args.get("onto")
+    extra = max(0.0, (width - OBJECT_WIDTH_M) / 2 * math.sqrt(2))
+    radius = (ONTO_CLEAR_M if onto else TABLE_CLEAR_M) + extra
     said, clear = camera_place_clear(float(args["x"]), float(args["y"]), surface_height=surface,
-                                     onto=onto, radius=ONTO_CLEAR_M if onto else TABLE_CLEAR_M)
+                                     onto=onto, radius=radius)
     if not clear:
         return (f"ERROR: refused before moving: the place target is not clear ({said}); "
                 "clear it, choose another place, or pass check_clear false if it is wrong"), ""
@@ -645,7 +695,8 @@ def run_place_tool(args: dict[str, Any], bridge: Any, bridge_id: str) -> tuple[s
         return (f"ERROR: the pick is older than {HOLDING_VALID_S / 60:.0f} minutes; check the "
                 "arm, put the object down by hand if needed, and pick again"), False  # fmt: skip
     surface = float(args.get("surface_height", 0.0))
-    refusal, note = place_clear(args, surface)
+    width = holding.get("object_width", OBJECT_WIDTH_M)
+    refusal, note = place_clear(args, surface, width if _finite(width) else OBJECT_WIDTH_M)
     if refusal:
         return refusal, False
     go = args.get("go", False)
@@ -695,6 +746,8 @@ def main(argv: list[str] | None = None, bridge: Any = None) -> int:
     p.add_argument("--x", type=float, required=True)
     p.add_argument("--y", type=float, required=True)
     p.add_argument("--object-height", type=float, default=pa.OBJECT_HEIGHT_M)
+    p.add_argument("--object-width", type=float, default=OBJECT_WIDTH_M,
+                   help="pick_at: the object across the jaws (m)")
     p.add_argument("--surface-height", type=float, default=0.0,
                    help="place_at: what the object is set down on, above the table (m)")
     p.add_argument("--onto", help="place_at: what it is set down inside, e.g. 'the red plate'")
@@ -707,7 +760,8 @@ def main(argv: list[str] | None = None, bridge: Any = None) -> int:
     args = {"x": a.x, "y": a.y, "go": a.go, "arm": a.arm}
     bridge = bridge or Bridge(a.bridge)
     if a.tool == "pick_at":
-        out, ok = run_pick_tool(args | {"object_height": a.object_height}, bridge, a.bridge,
+        out, ok = run_pick_tool(args | {"object_height": a.object_height,
+                                        "object_width": a.object_width}, bridge, a.bridge,
                                 z_table=a.z_table, table_path=a.table)  # fmt: skip
     else:
         out, ok = run_place_tool(args | {"surface_height": a.surface_height, "onto": a.onto,

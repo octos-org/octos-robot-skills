@@ -247,7 +247,13 @@ Served by octos, and over the bridge's `/mcp` when `OCTOS_SKILL_DIR` points here
     down low in the object (`object_height`, default 3 cm, at most 5 cm) along an
     approach tilted 60 degrees below the horizontal (straight down is mostly out of reach
     on the table), the gripper closes until the object blocks it, and the arm lifts and
-    backs out. It ends **holding the object, powered**.
+    backs out. It ends **holding the object, powered**. `object_width` (default 3 cm,
+    2 to 4.5 cm) is the object across the jaws, which close across the line from the base
+    to the object: the close goal moves with it (about 0.81 % per mm, measured on 30, 35
+    and 42 mm objects) so the gripper presses only a few percent past the object instead
+    of at its overload limit, and the fixed jaw comes down the object's half-diagonal plus
+    5 mm from its middle. `place_at` keeps that close goal while carrying, and widens its
+    clear check by as much as the object's half-diagonal exceeds the cube's.
   - **`place_at(x, y[, surface_height])`:** from exactly the pose `pick_at` left the arm in
     (checked within 1 degree), on the same robot, within 10 minutes and still holding,
     it carries the object 6 cm up (3 cm above the release for a raised surface), lowers

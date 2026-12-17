@@ -37,13 +37,14 @@
     {
       "name": "pick_at",
       "safety_tier": "safe_motion",
-      "description": "Pick up the object on the table at (x, y), from get_object_position: from rest, open the gripper, come down along an approach tilted 60 degrees below the horizontal, close until the object blocks the gripper, lift and back out. It ends holding the object, powered; put it down with place_at. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same pick (same robot, target, object_height and table) passed in the last 10 minutes (one dry run allows one go). It stops and holds if the gripper closes on nothing or the object slips.",
+      "description": "Pick up the object on the table at (x, y), from get_object_position: from rest, open the gripper, come down along an approach tilted 60 degrees below the horizontal, close until the object blocks the gripper, lift and back out. It ends holding the object, powered; put it down with place_at. A dry run (nothing moves) unless go is true; a go is refused unless a dry run of exactly the same pick (same robot, target, object_height, object_width and table) passed in the last 10 minutes (one dry run allows one go). It stops and holds if the gripper closes on nothing or the object slips.",
       "input_schema": {
         "type": "object",
         "properties": {
           "x": { "type": "number", "description": "object x in meters (robot base frame), from get_object_position" },
           "y": { "type": "number", "description": "object y in meters" },
           "object_height": { "type": "number", "description": "object height in meters (default 0.03, at most 0.05)" },
+          "object_width": { "type": "number", "description": "the object across the gripper's jaws in meters (default 0.03, 0.02 to 0.045): sets how far the gripper closes and where the fixed jaw comes down; for a box, the side the jaws close on (they close across the line from the arm's base to the object)" },
           "go": { "type": "boolean", "description": "true to move the arm; false (default) for a dry run" }
         },
         "required": ["x", "y"]
